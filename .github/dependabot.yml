@@ -56,6 +56,9 @@ updates:
         patterns:
           - 'vitest'
           - '@vitest*'
+          # Its matchers plug into Vitest, and each major of it names the
+          # Vitest major it works with.
+          - '@testing-library/jest-dom'
       vite:
         patterns:
           - 'vite'
@@ -68,6 +71,26 @@ updates:
           - '@types/react-dom'
       dev-dependencies:
         dependency-type: development
+        # Keep the family packages out of this group. Dependabot gives a
+        # package to the group it calls the most specific match, and it ranks a
+        # group that has no `patterns` above a wildcard pattern. Without this
+        # list the scoped and plugin packages would leave their families and
+        # land here, apart from the package they have to move with.
+        exclude-patterns:
+          - 'eslint'
+          - '@eslint*'
+          - 'eslint-plugin*'
+          - 'typescript-eslint'
+          - 'globals'
+          - 'vitest'
+          - '@vitest*'
+          - '@testing-library/jest-dom'
+          - 'vite'
+          - '@vitejs*'
+          - 'react'
+          - 'react-dom'
+          - '@types/react'
+          - '@types/react-dom'
         update-types:
           - minor
           - patch
