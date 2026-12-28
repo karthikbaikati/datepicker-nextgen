@@ -24,6 +24,7 @@ import type {
 import { plainDate } from '../../core/plain-date';
 import type { CalendarView } from '../../core/types';
 import { useDatePickerContext } from '../context';
+import { ownProps } from '../own-props';
 
 /** Props for {@link CalendarNav}. */
 export interface CalendarNavProps extends Omit<HTMLAttributes<HTMLDivElement>, 'children'> {
@@ -84,9 +85,11 @@ function ChevronRight(): ReactElement {
 
 /** Prev / next chevrons with either a caption label or month+year dropdowns. */
 export const CalendarNav = forwardRef<HTMLDivElement, CalendarNavProps>(function CalendarNav(
-  { layout = 'label', showLabel = true, label, zoomOutLabel, className, ...rest },
+  props: CalendarNavProps,
   ref,
 ) {
+  const own = ownProps(props);
+  const { layout = 'label', showLabel = true, label, zoomOutLabel, className, ...rest } = own;
   const { snapshot, engine, actions, getPreviousMonthProps, getNextMonthProps } =
     useDatePickerContext();
   const visible = snapshot.months[0];

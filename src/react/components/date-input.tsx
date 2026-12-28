@@ -12,6 +12,7 @@ import type { CSSProperties, HTMLAttributes, InputHTMLAttributes, ReactElement }
 
 import type { ActiveField } from '../../core/types';
 import { useDatePickerContext } from '../context';
+import { ownProps } from '../own-props';
 
 /** Props for {@link DateInput}. */
 export interface DateInputProps extends Omit<
@@ -66,7 +67,10 @@ function ClearGlyph(): ReactElement {
 
 /** A single text field with a trailing calendar / clear affordance. */
 export const DateInput = forwardRef<HTMLInputElement, DateInputProps>(function DateInput(
-  {
+  props: DateInputProps,
+  ref,
+) {
+  const {
     field = 'start',
     showIcon = true,
     onIconClick,
@@ -77,9 +81,7 @@ export const DateInput = forwardRef<HTMLInputElement, DateInputProps>(function D
     inputStyle,
     className,
     ...rest
-  },
-  ref,
-) {
+  } = ownProps(props);
   const { snapshot, actions, getInputProps } = useDatePickerContext();
 
   const inputProps = getInputProps(field, {

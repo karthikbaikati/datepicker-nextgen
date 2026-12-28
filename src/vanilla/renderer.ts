@@ -17,7 +17,7 @@
  */
 
 import { defaultFormatters } from '../core/intl';
-import { toISODate } from '../core/plain-date';
+import { fromObjectPrototype, toISODate } from '../core/plain-date';
 import type {
   CalendarSnapshot,
   CalendarView,
@@ -199,8 +199,38 @@ function flag(value: boolean | undefined, fallback: boolean): boolean {
   return value === undefined ? fallback : value;
 }
 
-let idCounter = 0;
-const nextId = (): string => `dpng-${(idCounter += 1).toString(36)}`;
+/**
+ * Copy the config onto an object with no prototype. A field the caller left out
+ * then reads as `undefined`, even on a page where another script has polluted
+ * `Object.prototype` with a `className` or a `variant`.
+ */
+function ownConfig(config: RenderConfig): RenderConfig {
+  return Object.assign(Object.create(null) as RenderConfig, config);
+}
+
+/**
+ * Read one field of the `time` options. `ownConfig` copies only the top level
+ * of the config, so a field of `time` the host left out would otherwise be
+ * answered by a polluted `Object.prototype`. Such a field reads as unset.
+ */
+function timeOption<K extends keyof TimeOptions>(
+  options: TimeOptions | undefined,
+  key: K,
+): TimeOptions[K] | undefined {
+  if (typeof options !== 'object' || options === null) return undefined;
+  return fromObjectPrototype(options, key) ? undefined : options[key];
+}
+
+/**
+ * The step of the time list in minutes. A finite number of 1 or more is used,
+ * rounded down to whole minutes. Any other value gives 30. The list covers the
+ * whole day, so a step of 120 lists every second hour. `minuteOptions` in the
+ * React `TimePicker` applies the same rule to a step of up to 60. Its list
+ * covers one hour, so it reads a step above 60 as 30.
+ */
+function minuteStep(step: number): number {
+  return Number.isFinite(step) && step >= 1 ? Math.floor(step) : 30;
+}
 
 /* -------------------------------------------------------------------------- */
 /*                              Cached view nodes                             */
@@ -317,6 +347,16 @@ function metaText(value: unknown): string | undefined {
   return undefined;
 }
 
+/**
+ * Read one optional field of an object the host supplied: a `dayMeta` result,
+ * one of its dots or a preset. A value that only a polluted `Object.prototype`
+ * supplies was never set by the host, so it reads as absent. An own field or a
+ * class getter is returned as before.
+ */
+function metaField(source: object, key: string): unknown {
+  return fromObjectPrototype(source, key) ? undefined : (source as Record<string, unknown>)[key];
+}
+
 function metaDots(value: unknown): DayDot[] {
   if (!Array.isArray(value)) return [];
   const out: DayDot[] = [];
@@ -324,7 +364,8 @@ function metaDots(value: unknown): DayDot[] {
     if (typeof dot === 'string') {
       out.push({ color: dot, label: undefined });
     } else if (typeof dot === 'object' && dot !== null) {
-      const { color, label } = dot as { color?: unknown; label?: unknown };
+      const color = metaField(dot, 'color');
+      const label = metaField(dot, 'label');
       if (typeof color === 'string') {
         out.push({ color, label: typeof label === 'string' ? label : undefined });
       }
@@ -342,14 +383,14 @@ function metaStyle(value: unknown): Record<string, unknown> | undefined {
 
 function normalizeMeta(meta: DayMeta | undefined | null): NormalizedMeta | undefined {
   if (typeof meta !== 'object' || meta === null) return undefined;
-  const className = typeof meta.className === 'string' ? meta.className.trim() : '';
+  const className = metaField(meta, 'className');
   return {
-    note: metaText(meta.note),
-    badge: metaText(meta.badge),
-    tooltip: metaText(meta.tooltip),
-    className,
-    dots: metaDots(meta.dots),
-    style: metaStyle(meta.style),
+    note: metaText(metaField(meta, 'note')),
+    badge: metaText(metaField(meta, 'badge')),
+    tooltip: metaText(metaField(meta, 'tooltip')),
+    className: typeof className === 'string' ? className.trim() : '',
+    dots: metaDots(metaField(meta, 'dots')),
+    style: metaStyle(metaField(meta, 'style')),
   };
 }
 
@@ -388,7 +429,6 @@ interface MonthView {
   readonly caption: HTMLElement;
   readonly weekdays: HTMLElement;
   readonly grid: HTMLElement;
-  readonly captionId: string;
   rows: WeekRow[];
   weekdaySignature: string;
   weekNumbers: boolean;
@@ -535,7 +575,7 @@ export function createRenderer(doc: Document, config: RenderConfig = {}): DatePi
   const chips: PresetChip[] = [];
   const dayByKey = new Map<string, DayCell>();
 
-  let current: RenderConfig = config;
+  let current: RenderConfig = ownConfig(config);
   let backdrop: HTMLElement | null = null;
   let sheet: HTMLElement | null = null;
   let variantApplied: PickerVariant | null = null;
@@ -788,8 +828,6 @@ export function createRenderer(doc: Document, config: RenderConfig = {}): DatePi
   function createMonthView(): MonthView {
     const node = el(doc, 'div', 'dpng-month', months);
     const caption = el(doc, 'div', 'dpng-month__caption', node);
-    const captionId = nextId();
-    caption.id = captionId;
     const weekdays = el(doc, 'div', 'dpng-weekdays', node);
     /* The weekday strip is a sibling of the grid, so it cannot be a row of
        column headers inside it. Every day already announces its own weekday
@@ -797,14 +835,16 @@ export function createRenderer(doc: Document, config: RenderConfig = {}): DatePi
        than lying about the grid's structure. */
     weekdays.setAttribute('aria-hidden', 'true');
     const grid = el(doc, 'div', 'dpng-grid', node);
+    /* The grid is named by the `aria-label` that `renderMonths` writes, as in the
+       React binding. An `aria-labelledby` reference to the caption would need an
+       id, and the picker lives in the page's own id scope: any earlier element
+       with the same id would name the grid instead. */
     grid.setAttribute('role', 'grid');
-    grid.setAttribute('aria-labelledby', captionId);
     return {
       node,
       caption,
       weekdays,
       grid,
-      captionId,
       rows: [],
       weekdaySignature: '',
       weekNumbers: false,
@@ -1192,19 +1232,26 @@ export function createRenderer(doc: Document, config: RenderConfig = {}): DatePi
       const chip = chips[index];
       if (!preset || !chip) continue;
 
+      const text = presetLabel(preset);
       if (chip.id !== preset.id) {
         chip.id = preset.id;
         chip.node.dataset['preset'] = preset.id;
-        setText(chip.label, preset.label);
+        setText(chip.label, text);
       }
 
       const active = !preset.disabled && isPresetActive(preset, snapshot, cfg);
-      const hint = preset.resolvedHint ?? preset.hint ?? '';
-      const state = `${active ? 1 : 0}${preset.disabled ? 1 : 0}${preset.label} ${hint} ${preset.shortcut ?? ''}`;
+      /* Both hints and `shortcut` are optional. A preset that leaves one out would
+         otherwise read it from a polluted `Object.prototype`, and a shortcut that
+         is not text would throw in `toUpperCase` and take the render down. The
+         engine ignores a shortcut that is not a string, so the chip does too. */
+      const hint = metaText(metaField(preset, 'resolvedHint') ?? metaField(preset, 'hint')) ?? '';
+      const ownShortcut = metaField(preset, 'shortcut');
+      const shortcut = typeof ownShortcut === 'string' ? ownShortcut : '';
+      const state = `${active ? 1 : 0}${preset.disabled ? 1 : 0}${text} ${hint} ${shortcut}`;
       if (state === chip.state) continue;
       chip.state = state;
 
-      setText(chip.label, preset.label);
+      setText(chip.label, text);
       let className = 'dpng-preset';
       if (active) className += ' dpng-preset--active';
       if (preset.disabled) className += ' dpng-preset--disabled';
@@ -1213,11 +1260,7 @@ export function createRenderer(doc: Document, config: RenderConfig = {}): DatePi
       setFlag(chip.node, 'data-disabled', preset.disabled);
       chip.node.disabled = preset.disabled;
       setAttr(chip.node, 'aria-pressed', active ? 'true' : 'false');
-      setAttr(
-        chip.node,
-        'aria-keyshortcuts',
-        preset.shortcut ? preset.shortcut.toUpperCase() : null,
-      );
+      setAttr(chip.node, 'aria-keyshortcuts', shortcut ? shortcut.toUpperCase() : null);
 
       if (hint) {
         if (!chip.hint) chip.hint = el(doc, 'span', 'dpng-preset__hint', chip.node);
@@ -1239,16 +1282,14 @@ export function createRenderer(doc: Document, config: RenderConfig = {}): DatePi
 
   function renderTime(snapshot: CalendarSnapshot, cfg: RenderConfig): void {
     const options = cfg.time;
-    const visible = flag(cfg.showTime, !!options?.enabled);
+    const visible = flag(cfg.showTime, !!timeOption(options, 'enabled'));
     show(time, visible);
     if (!visible) return;
 
     const formatters = cfg.formatters ?? defaultFormatters;
-    const step = Math.max(1, Math.trunc(options?.minuteStep ?? 30));
-    const use12 =
-      options?.use12Hours === undefined || options.use12Hours === 'locale'
-        ? undefined
-        : options.use12Hours;
+    const step = minuteStep(timeOption(options, 'minuteStep') ?? 30);
+    const hourCycle = timeOption(options, 'use12Hours');
+    const use12 = hourCycle === undefined || hourCycle === 'locale' ? undefined : hourCycle;
     const signature = `${step} ${String(use12)} ${snapshot.locale}`;
     if (signature !== timeOptionsSignature) {
       timeOptionsSignature = signature;
@@ -1270,7 +1311,8 @@ export function createRenderer(doc: Document, config: RenderConfig = {}): DatePi
       }
     }
 
-    const times = snapshot.value.times;
+    // A value with no times must not show the `times` of a polluted `Object.prototype`.
+    const times = fromObjectPrototype(snapshot.value, 'times') ? undefined : snapshot.value.times;
     setText(startTimeText, snapshot.labels.startLabel);
     setText(endTimeText, snapshot.labels.endLabel);
     show(endTimeField, snapshot.endLabel !== '');
@@ -1302,7 +1344,15 @@ export function createRenderer(doc: Document, config: RenderConfig = {}): DatePi
     if (wantCancel) setText(cancelButton, snapshot.labels.cancel);
     if (wantApply) {
       setText(applyButton, snapshot.labels.apply);
-      applyButton.disabled = !snapshot.isComplete || invalid;
+      // Apply waits for a complete selection. In `range` mode it also waits for
+      // a valid verdict, because a click and the verdict are judged by the same
+      // rules there. In `week`, `month`, `quarter` and `year` mode a click is
+      // judged on the clicked day and the verdict on the whole unit. In `single`
+      // and `multiple` mode a failing verdict may have no click that clears it.
+      // So the verdict does not lock Apply in those modes. The text and
+      // `data-invalid` above still report it in every mode.
+      const locked = snapshot.mode === 'range' && invalid;
+      applyButton.disabled = !snapshot.isComplete || locked;
     }
   }
 
@@ -1310,7 +1360,7 @@ export function createRenderer(doc: Document, config: RenderConfig = {}): DatePi
 
   function render(snapshot: CalendarSnapshot, next?: RenderConfig): void {
     if (destroyed) return;
-    if (next) current = next;
+    if (next) current = ownConfig(next);
     const cfg = current;
 
     const firstMonth = snapshot.months[0];
@@ -1416,6 +1466,19 @@ function pad2(value: number): string {
 }
 
 /**
+ * The text of one chip. A string label is shown as it is and a finite number as
+ * its digits. Any other label would be written as text and could read
+ * `[object Object]`, so the chip shows the preset id instead. `presetLabel` in
+ * the React `PresetList` applies the same rule, and the two must stay equal.
+ */
+function presetLabel(preset: ResolvedPreset): string {
+  // Read from the preset itself, as `hint` and `shortcut` are.
+  const label = metaField(preset, 'label');
+  if (typeof label === 'string') return label;
+  return metaText(label) ?? metaText(preset.id) ?? '';
+}
+
+/**
  * `ResolvedPreset.isActive` takes a {@link PresetContext}. The snapshot carries
  * every field a preset can legitimately read at render time, so the context is
  * rebuilt from it rather than threading engine internals through the renderer.
@@ -1448,6 +1511,17 @@ function isPresetActive(
 export function dayKeyOf(target: Element | null): string | null {
   const node = target?.closest<HTMLElement>('.dpng-day[data-date]');
   return node?.dataset['date'] ?? null;
+}
+
+/**
+ * The same lookup, kept inside one picker. Markup the page wraps around the
+ * picker can carry the same class and attribute, and `closest` would walk up to
+ * it. A match outside `root` is ignored.
+ */
+export function dayKeyWithin(target: Element | null, root: Element): string | null {
+  const node = target?.closest<HTMLElement>('.dpng-day[data-date]');
+  if (!node || !root.contains(node)) return null;
+  return node.dataset['date'] ?? null;
 }
 
 /**

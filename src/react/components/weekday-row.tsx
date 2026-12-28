@@ -13,6 +13,7 @@ import type { HTMLAttributes, ReactNode } from 'react';
 
 import type { WeekdayInfo } from '../../core/types';
 import { useDatePickerContext } from '../context';
+import { ownProps } from '../own-props';
 
 /** Props for {@link WeekdayRow}. */
 export interface WeekdayRowProps extends Omit<HTMLAttributes<HTMLDivElement>, 'children'> {
@@ -37,9 +38,17 @@ function weekdayText(info: WeekdayInfo, width: 'short' | 'abbreviated' | 'long')
 
 /** The weekday header strip for one month. */
 export const WeekdayRow = forwardRef<HTMLDivElement, WeekdayRowProps>(function WeekdayRow(
-  { weekdays, width = 'short', showWeekNumbers = false, weekNumberHeader, className, ...rest },
+  props: WeekdayRowProps,
   ref,
 ) {
+  const {
+    weekdays,
+    width = 'short',
+    showWeekNumbers = false,
+    weekNumberHeader,
+    className,
+    ...rest
+  } = ownProps(props);
   const { snapshot } = useDatePickerContext();
   const items = weekdays ?? snapshot.weekdays;
 

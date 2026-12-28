@@ -16,6 +16,9 @@ import type { ForwardedRef, HTMLAttributes, KeyboardEvent, ReactNode } from 'rea
 
 import type { ZoomCell } from '../../core/types';
 import { useDatePickerContext } from '../context';
+import { activeElement, documentBody } from '../dom';
+import { noteKeyPress, sawLastKeyPress } from '../last-key';
+import { ownProps } from '../own-props';
 
 /** Props for {@link CalendarZoom}. */
 export interface CalendarZoomProps extends Omit<HTMLAttributes<HTMLDivElement>, 'children'> {
@@ -116,9 +119,10 @@ function toRows(cells: readonly ZoomCell[]): ZoomRow[] {
  * level, where the month grids are the content.
  */
 export const CalendarZoom = forwardRef<HTMLDivElement, CalendarZoomProps>(function CalendarZoom(
-  { label, className, onKeyDown, ...rest },
+  props: CalendarZoomProps,
   ref: ForwardedRef<HTMLDivElement>,
 ) {
+  const { label, className, onKeyDown, ...rest } = ownProps(props);
   const { snapshot, engine } = useDatePickerContext();
   const zoom = snapshot.zoom;
   const gridRef = useRef<HTMLDivElement | null>(null);
@@ -144,8 +148,12 @@ export const CalendarZoom = forwardRef<HTMLDivElement, CalendarZoomProps>(functi
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
       const grid = gridRef.current;
-      restoreFocusRef.current =
-        grid !== null && typeof document !== 'undefined' && grid.contains(document.activeElement);
+      restoreFocusRef.current = false;
+      if (grid !== null && typeof document !== 'undefined' && grid.contains(activeElement())) {
+        restoreFocusRef.current = true;
+        // The whole picker is noted, because picking a cell can replace this grid.
+        noteKeyPress(grid.closest('.dpng') ?? grid);
+      }
       onKeyDown?.(event);
     },
     [onKeyDown],
@@ -160,10 +168,12 @@ export const CalendarZoom = forwardRef<HTMLDivElement, CalendarZoomProps>(functi
     restoreFocusRef.current = false;
     const grid = gridRef.current;
     if (!grid || typeof document === 'undefined') return;
-    const active = document.activeElement;
+    const active = activeElement();
     // Focus left the grid deliberately (Tab, a click elsewhere): leave it be.
-    // A detached cell drops focus to `body`, which is the case worth chasing.
-    if (active !== null && active !== document.body && !grid.contains(active)) return;
+    // A detached cell drops focus to `body`, which is the case worth chasing, but only in
+    // the picker that saw the last key press.
+    const lost = active === null || active === documentBody();
+    if (lost ? !sawLastKeyPress(grid) : !grid.contains(active)) return;
     const tabStop = grid.querySelector<HTMLElement>('.dpng-zoom__cell[tabindex="0"]');
     if (tabStop && tabStop !== active) tabStop.focus({ preventScroll: true });
   });

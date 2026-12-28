@@ -23,6 +23,7 @@ import type { CSSProperties, HTMLAttributes, ReactNode } from 'react';
 
 import type { DayInfo, MonthInfo } from '../../core/types';
 import { useDatePickerContext } from '../context';
+import { ownProps } from '../own-props';
 import type { DatePickerProps as DomProps } from '../use-date-picker';
 import { CalendarNav } from './calendar-nav';
 import { CalendarZoom } from './calendar-zoom';
@@ -67,7 +68,10 @@ export interface CalendarProps extends Omit<HTMLAttributes<HTMLDivElement>, 'chi
  * merged onto it too — the nav bar sits above as a sibling.
  */
 export const Calendar = forwardRef<HTMLDivElement, CalendarProps>(function Calendar(
-  {
+  props: CalendarProps,
+  ref,
+) {
+  const {
     showNav = true,
     monthCaptionLayout = 'label',
     showMonthCaptions,
@@ -83,9 +87,7 @@ export const Calendar = forwardRef<HTMLDivElement, CalendarProps>(function Calen
     className,
     style,
     ...rest
-  },
-  ref,
-) {
+  } = ownProps(props);
   const { snapshot, getCalendarProps } = useDatePickerContext();
   const multiMonth = snapshot.months.length > 1;
   const captions = showMonthCaptions ?? (multiMonth || orientation === 'vertical');

@@ -15,7 +15,7 @@ npm i datepicker-nextgen
 # pnpm add datepicker-nextgen · yarn add datepicker-nextgen · bun add datepicker-nextgen
 ```
 
-React (17, 18 or 19) and `react-dom` are **optional** peer dependencies. If you only use
+React (18 or later) and `react-dom` are **optional** peer dependencies. If you only use
 `datepicker-nextgen/core` or `datepicker-nextgen/vanilla`, you never install them.
 
 ### Entry points
@@ -227,8 +227,12 @@ const [month, setMonth] = useState('2026-09-01');
 ```
 
 > **Note.** `onChange` always receives the internal, timezone-free `SelectionValue` — not the
-> adapter shape. Constraints run _before_ `onChange`, so a value you receive is always one the
-> engine considered valid. Rejected clicks go to `onInvalidSelection` instead.
+> adapter shape. Constraints run _before_ `onChange` for every click, key press, typed date and
+> preset. A click, key press or typed date on a day that a constraint rejects goes to
+> `onInvalidSelection` instead. A value you supply yourself (`value`, `defaultValue`, `setValue()`,
+> the element's `value` attribute) is not checked against the constraints. The engine keeps it, and
+> `snapshot.validation` says whether it passes. The footer's `Apply` button is disabled while the
+> selection is incomplete. In `range` mode it is also disabled while the selection fails that check.
 
 ### `onChange` vs `onComplete`
 

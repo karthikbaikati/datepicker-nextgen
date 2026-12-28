@@ -11,9 +11,16 @@ import { forwardRef, useMemo } from 'react';
 import type { ChangeEvent, HTMLAttributes, ReactNode } from 'react';
 
 import { localeUses12Hour } from '../../core/intl';
-import { plainDate, plainTime, timeToMinutes, toDate } from '../../core/plain-date';
+import {
+  fromObjectPrototype,
+  plainDate,
+  plainTime,
+  timeToMinutes,
+  toDate,
+} from '../../core/plain-date';
 import type { ActiveField, PlainTime, TimeOptions } from '../../core/types';
 import { useDatePickerContext } from '../context';
+import { ownField, ownProps } from '../own-props';
 
 /** Props for {@link TimePicker}. */
 export interface TimePickerProps extends Omit<HTMLAttributes<HTMLDivElement>, 'children'> {
@@ -51,6 +58,19 @@ function pad2(value: number): string {
 }
 
 /**
+ * Formatter options for the AM/PM words, on an object with no prototype. `Intl`
+ * reads every option through the prototype chain, so a plain literal would also
+ * hand it a polluted `Object.prototype.timeZone` or `dayPeriod`. The first can
+ * swap the two words and the second replaces them.
+ */
+function meridiemFormatOptions(): Intl.DateTimeFormatOptions {
+  const options = Object.create(null) as Intl.DateTimeFormatOptions;
+  options.hour = 'numeric';
+  options.hour12 = true;
+  return options;
+}
+
+/**
  * The locale's own AM/PM words, recovered by formatting two reference times and
  * stripping everything that is a digit or a separator. Cheaper and better
  * supported than `formatToParts`, and it degrades to English rather than
@@ -59,7 +79,7 @@ function pad2(value: number): string {
 function meridiemWords(locale: string): readonly [string, string] {
   try {
     const format = (hour: number): string =>
-      new Intl.DateTimeFormat(locale, { hour: 'numeric', hour12: true })
+      new Intl.DateTimeFormat(locale, meridiemFormatOptions())
         .format(toDate(plainDate(2024, 1, 1), plainTime(hour, 0)))
         .replace(NOT_DAY_PERIOD, '');
     const am = format(9);
@@ -71,9 +91,20 @@ function meridiemWords(locale: string): readonly [string, string] {
   return ['AM', 'PM'];
 }
 
-/** Minute marks for the configured step, plus the current value if it is off-grid. */
+/**
+ * Minute marks for the configured step, plus the current value if it is off-grid.
+ * A finite step from 1 to 60 is rounded down to whole minutes. Every other value
+ * gives 30.
+ *
+ * The time list of the vanilla renderer follows the same rule for a step up to
+ * 60. Above 60 the two differ. This list covers the minutes of one hour, so a
+ * step above 60 gives 30 here, as it did in 1.0.1. The vanilla list covers the
+ * whole day, so it uses a step above 60, rounded down to whole minutes, and 120
+ * lists every second hour there.
+ */
 function minuteOptions(step: number, current: number | null): number[] {
-  const safe = Number.isFinite(step) && step > 0 && step <= 60 ? Math.floor(step) : 30;
+  // A step below 1 floors to 0, and the loop below would then never reach 60.
+  const safe = Number.isFinite(step) && step >= 1 && step <= 60 ? Math.floor(step) : 30;
   const out: number[] = [];
   for (let minute = 0; minute < 60; minute += safe) out.push(minute);
   if (current !== null && !out.includes(current)) {
@@ -90,7 +121,10 @@ function hourDisabled(hour: number, min: number, max: number): boolean {
 
 /** Hour/minute selects bound to `engine.setTime`. Styled by `.dpng-time`. */
 export const TimePicker = forwardRef<HTMLDivElement, TimePickerProps>(function TimePicker(
-  {
+  props: TimePickerProps,
+  ref,
+) {
+  const {
     time,
     fields,
     renderLabel,
@@ -99,25 +133,32 @@ export const TimePicker = forwardRef<HTMLDivElement, TimePickerProps>(function T
     meridiemLabel = 'AM/PM',
     className,
     ...rest
-  },
-  ref,
-) {
+  } = ownProps(props);
   const { snapshot, actions } = useDatePickerContext();
   const labels = snapshot.labels;
 
-  const use12Hours =
-    time?.use12Hours === undefined || time.use12Hours === 'locale'
-      ? localeUses12Hour(snapshot.locale)
-      : time.use12Hours;
+  // Every field of `time` is read from the object the host passed, as the engine
+  // reads `minTime` and `maxTime`. A field the host left out stays unset when
+  // `Object.prototype` is polluted, so the selects and the engine agree.
+  const hourCycle = ownField(time, 'use12Hours');
+  const minTime = ownField(time, 'minTime');
+  const maxTime = ownField(time, 'maxTime');
+  const minuteStep = ownField(time, 'minuteStep') ?? 30;
 
-  const minMinute = time?.minTime ? timeToMinutes(time.minTime) : 0;
-  const maxMinute = time?.maxTime ? timeToMinutes(time.maxTime) : DAY_END_MINUTE;
+  const use12Hours =
+    hourCycle === undefined || hourCycle === 'locale'
+      ? localeUses12Hour(snapshot.locale)
+      : hourCycle;
+
+  const minMinute = minTime ? timeToMinutes(minTime) : 0;
+  const maxMinute = maxTime ? timeToMinutes(maxTime) : DAY_END_MINUTE;
 
   const meridiem = useMemo(() => meridiemWords(snapshot.locale), [snapshot.locale]);
 
   const isRange = RANGE_MODES.has(snapshot.mode);
   const shown = fields ?? (isRange ? BOTH : START_ONLY);
-  const times = snapshot.value.times;
+  // A value with no times must not show the `times` of a polluted `Object.prototype`.
+  const times = fromObjectPrototype(snapshot.value, 'times') ? undefined : snapshot.value.times;
 
   const hourValues = useMemo(() => {
     const out: number[] = [];
@@ -207,7 +248,7 @@ export const TimePicker = forwardRef<HTMLDivElement, TimePickerProps>(function T
               onChange={onMinute}
             >
               <option value={UNSET}>{labels.emptyValue}</option>
-              {minuteOptions(time?.minuteStep ?? 30, minute).map((value) => {
+              {minuteOptions(minuteStep, minute).map((value) => {
                 const absolute = (hour ?? 0) * 60 + value;
                 return (
                   <option

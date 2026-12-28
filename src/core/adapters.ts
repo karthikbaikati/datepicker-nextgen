@@ -7,7 +7,7 @@
  * Luxon changes one option and nothing else.
  */
 
-import { isPlainDate, toDate, toISODate, toPlainDate } from './plain-date';
+import { fromObjectPrototype, isPlainDate, toDate, toISODate, toPlainDate } from './plain-date';
 import type { DateInput, PlainDate, SelectionMode, SelectionValue, ValueAdapter } from './types';
 
 /** Modes whose external value is a `{ start, end }` pair rather than a date or a list. */
@@ -124,7 +124,8 @@ function libraryToPlain(value: unknown, parse: (value: unknown) => Date | null):
 
 /** `isValid` is a boolean on Luxon and a method on Day.js/Moment. */
 function isInvalidInstance(candidate: LibraryLike): boolean {
-  const validity = candidate.isValid;
+  // A flag that only a polluted `Object.prototype` supplies says nothing about this value.
+  const validity = fromObjectPrototype(candidate, 'isValid') ? undefined : candidate.isValid;
   if (validity === false) return true;
   if (typeof validity === 'function') {
     try {

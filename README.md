@@ -247,7 +247,8 @@ emit `change`, `complete`, `clear`, `monthchange`, `open` and `close`.
 
 `on()` is generic over the event name, so the payload is typed rather than `unknown`: `change`,
 `complete` and `clear` hand you a `DatePickerChangeDetail` (`value`, `selection`, `meta`),
-`monthchange` a `PlainDate`, and `open` / `close` nothing at all.
+`monthchange` a `{ month }` that holds the first visible month as a `PlainDate`, and `open` /
+`close` nothing at all.
 
 </details>
 
@@ -280,7 +281,7 @@ For Rails, Django, Laravel, or any page that ends at `<script type="module">`.
 
 Fifty observed attributes cover the flat options (`mode`, `min`, `max`, `months`, `locale`, `theme`,
 `week-numbers`, `blocked-ranges`, …); properties cover the rich ones (functions, formatters, custom
-presets). Add `for="some-input-id"` and it attaches as a popover to that input instead of rendering
+presets). Add `for="input-id"` and it attaches as a popover to that text input instead of rendering
 inline. It renders into its own light DOM on purpose — a shadow root would lock out the global
 stylesheet. See [docs/vanilla.md](./docs/vanilla.md).
 
@@ -664,11 +665,11 @@ Measured by installing the packed tarball and bundling it with esbuild — `--bu
 
 | You import                                           | gzip    |
 | ---------------------------------------------------- | ------- |
-| `createDatePicker` from `datepicker-nextgen/core`    | 20.1 kB |
-| everything from `datepicker-nextgen/core`            | 22.6 kB |
-| `createDatePicker` from `datepicker-nextgen/vanilla` | 28.7 kB |
-| `DatePicker` from `datepicker-nextgen`               | 30.2 kB |
-| `styles.css`                                         | 17.4 kB |
+| `createDatePicker` from `datepicker-nextgen/core`    | 22.9 kB |
+| everything from `datepicker-nextgen/core`            | 25.3 kB |
+| `createDatePicker` from `datepicker-nextgen/vanilla` | 32.4 kB |
+| `DatePicker` from `datepicker-nextgen`               | 33.9 kB |
+| `styles.css`                                         | 19.3 kB |
 
 Two honest caveats about those numbers:
 

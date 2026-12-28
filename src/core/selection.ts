@@ -16,6 +16,7 @@ import {
   endOfQuarter,
   endOfWeek,
   endOfYear,
+  fromObjectPrototype,
   isAfter,
   isBefore,
   isPlainDate,
@@ -64,10 +65,21 @@ export function isSelectionEmpty(value: SelectionValue): boolean {
   return value.dates.length === 0 && !value.range.start && !value.range.end;
 }
 
-/** "Complete" means the mode has everything it needs — both ends of a range, at least one date otherwise. */
-export function isSelectionComplete(value: SelectionValue, mode: SelectionMode): boolean {
+/**
+ * "Complete" means the mode has everything it needs: both ends of a range, one
+ * date in `single`, and in `multiple` at least `minSelections` dates (one when
+ * the picker sets no minimum).
+ */
+export function isSelectionComplete(
+  value: SelectionValue,
+  mode: SelectionMode,
+  minSelections: number | null = null,
+): boolean {
   if (isRangeMode(mode)) return !!value.range.start && !!value.range.end;
-  return value.dates.length > 0;
+  if (mode !== 'multiple') return value.dates.length > 0;
+  // Anything that is not a count above one, `NaN` included, asks for one date.
+  const needed = typeof minSelections === 'number' && minSelections > 1 ? minSelections : 1;
+  return value.dates.length >= needed;
 }
 
 /**
@@ -83,8 +95,11 @@ export function selectionEquals(a: SelectionValue, b: SelectionValue): boolean {
     if (!left || !right || compareDates(left, right) !== 0) return false;
   }
   if (!sameDate(a.range.start, b.range.start) || !sameDate(a.range.end, b.range.end)) return false;
-  if (a.times && b.times) {
-    return sameTime(a.times.start, b.times.start) && sameTime(a.times.end, b.times.end);
+  // Only times a value carries itself take part, never ones a polluted prototype supplies.
+  const aTimes = readField(a, 'times') as SelectionValue['times'];
+  const bTimes = readField(b, 'times') as SelectionValue['times'];
+  if (aTimes && bTimes) {
+    return sameTime(aTimes.start, bTimes.start) && sameTime(aTimes.end, bTimes.end);
   }
   return true;
 }
@@ -128,10 +143,25 @@ export function selectionDates(value: SelectionValue, mode: SelectionMode): Plai
 /** Attach (or drop, when `times` is nullish) wall-clock times without touching the dates. */
 export function withTimes(value: SelectionValue, times: SelectionValue['times']): SelectionValue {
   if (!times) return { dates: value.dates, range: { ...value.range } };
+  return { dates: value.dates, range: { ...value.range }, times: copyTimes(times) };
+}
+
+/**
+ * Reads `key` from a host object. A key that only `Object.prototype` answers was
+ * planted by another script, not set by the host, so it reads as absent.
+ */
+function readField(source: object, key: string): unknown {
+  if (fromObjectPrototype(source, key)) return undefined;
+  return (source as Record<string, unknown>)[key];
+}
+
+type Times = NonNullable<SelectionValue['times']>;
+
+/** A fresh `times` pair, so the selection never shares the container it was handed. */
+function copyTimes(times: Times): Times {
   return {
-    dates: value.dates,
-    range: { ...value.range },
-    times: { start: times.start ?? null, end: times.end ?? null },
+    start: (readField(times, 'start') as PlainTime | null | undefined) ?? null,
+    end: (readField(times, 'end') as PlainTime | null | undefined) ?? null,
   };
 }
 
@@ -154,6 +184,8 @@ interface RawInput {
 export function normalizeValueInput(input: ValueInput, mode: SelectionMode): SelectionValue {
   const raw = readValueInput(input);
   const dates = sortUnique(raw.dates);
+  // Most shapes carry no times, and `raw` then has no `times` of its own to read.
+  const times = readField(raw, 'times') as SelectionValue['times'];
 
   if (isRangeMode(mode)) {
     let range = normalizeRange(raw.range);
@@ -162,12 +194,12 @@ export function normalizeValueInput(input: ValueInput, mode: SelectionMode): Sel
       const last = dates.length > 1 ? (dates[dates.length - 1] ?? null) : null;
       range = { start: first, end: last };
     }
-    return attachTimes({ dates: [], range }, raw.times);
+    return attachTimes({ dates: [], range }, times);
   }
 
   if (mode === 'single') {
     const date = dates[0] ?? raw.range.start ?? raw.range.end ?? null;
-    return attachTimes({ dates: date ? [date] : [], range: { start: null, end: null } }, raw.times);
+    return attachTimes({ dates: date ? [date] : [], range: { start: null, end: null } }, times);
   }
 
   let list = dates;
@@ -179,12 +211,33 @@ export function normalizeValueInput(input: ValueInput, mode: SelectionMode): Sel
     else if (start) list = [start];
     else if (end) list = [end];
   }
-  return attachTimes({ dates: list, range: { start: null, end: null } }, raw.times);
+  return attachTimes({ dates: list, range: { start: null, end: null } }, times);
 }
 
 function attachTimes(value: SelectionValue, times: SelectionValue['times']): SelectionValue {
   if (!times) return value;
-  return { ...value, times: { start: times.start ?? null, end: times.end ?? null } };
+  return { ...value, times: copyTimes(times) };
+}
+
+/** Whether a host object carries `key` itself or through its own class. */
+function hasField(source: object, key: string): boolean {
+  return key in source && !fromObjectPrototype(source, key);
+}
+
+function isList(value: unknown): value is readonly unknown[] {
+  return Array.isArray(value);
+}
+
+function isObject(value: unknown): value is object {
+  return typeof value === 'object' && value !== null;
+}
+
+/** Reads the `start` and `end` of a host object as dates. */
+function readEnds(source: object): DateRange {
+  return {
+    start: toPlainDate((readField(source, 'start') ?? null) as DateInput),
+    end: toPlainDate((readField(source, 'end') ?? null) as DateInput),
+  };
 }
 
 function readValueInput(input: ValueInput): RawInput {
@@ -199,34 +252,19 @@ function readValueInput(input: ValueInput): RawInput {
       const date = toPlainDate(input);
       return { dates: date ? [date] : [], range: { start: null, end: null } };
     }
-    const candidate = input as {
-      dates?: readonly unknown[];
-      range?: { start?: unknown; end?: unknown };
-      times?: SelectionValue['times'];
-      start?: unknown;
-      end?: unknown;
-    };
-    if (
-      Array.isArray(candidate.dates) ||
-      (candidate.range && typeof candidate.range === 'object')
-    ) {
+    // A polluted `Object.prototype` must not hand every value a `dates`, a `range`
+    // or a `start`, so each field counts only when the host object carries it.
+    const dates = readField(input, 'dates');
+    const range = readField(input, 'range');
+    if (isList(dates) || isObject(range)) {
       return {
-        dates: coerceAll(candidate.dates ?? []),
-        range: {
-          start: toPlainDate((candidate.range?.start ?? null) as DateInput),
-          end: toPlainDate((candidate.range?.end ?? null) as DateInput),
-        },
-        times: candidate.times,
+        dates: isList(dates) ? coerceAll(dates) : [],
+        range: isObject(range) ? readEnds(range) : { start: null, end: null },
+        times: readField(input, 'times') as SelectionValue['times'],
       };
     }
-    if ('start' in candidate || 'end' in candidate) {
-      return {
-        dates: [],
-        range: {
-          start: toPlainDate((candidate.start ?? null) as DateInput),
-          end: toPlainDate((candidate.end ?? null) as DateInput),
-        },
-      };
+    if (hasField(input, 'start') || hasField(input, 'end')) {
+      return { dates: [], range: readEnds(input) };
     }
     return { dates: [], range: { start: null, end: null } };
   }
@@ -271,6 +309,8 @@ export interface SelectionRequest {
     resetOnComplete: boolean;
     autoAdvance: boolean;
     maxSelections: number | null;
+    /** `multiple`: dates needed before the result counts as complete. Leave it out for one. */
+    minSelections?: number | null;
     rollingSelection: boolean;
     rangeSemantics: RangeSemantics;
   };
@@ -313,7 +353,7 @@ function finish(
   return {
     value: next,
     reason,
-    isComplete: isSelectionComplete(next, request.mode),
+    isComplete: isSelectionComplete(next, request.mode, request.options.minSelections ?? null),
     activeField,
     anchor,
     changed: !selectionEquals(request.value, next),
@@ -322,7 +362,8 @@ function finish(
 
 /** Times survive every transition — re-picking a date should never silently reset the user's hours. */
 function carryTimes(next: SelectionValue, from: SelectionValue): SelectionValue {
-  return from.times ? { ...next, times: from.times } : next;
+  const times = readField(from, 'times') as SelectionValue['times'];
+  return times ? { ...next, times } : next;
 }
 
 function applySingle(request: SelectionRequest): SelectionResult {
@@ -360,7 +401,8 @@ function applyMultiple(request: SelectionRequest): SelectionResult {
   let kept: PlainDate[] = [...value.dates];
   if (max !== null && kept.length >= max) {
     if (!options.rollingSelection) return finish(request, value, 'select', 'start', null);
-    while (kept.length >= max) kept = dropFurthest(kept, date);
+    // Room for the new pick: one fewer than the cap stays.
+    kept = keepNearest(kept, date, Math.ceil(max) - 1);
   }
 
   const next = carryTimes(
@@ -374,24 +416,33 @@ function applyMultiple(request: SelectionRequest): SelectionResult {
  * Rolling eviction without extra state.
  *
  * True insertion order would need a side channel the reducer does not own, so we
- * evict the entry furthest (in days) from the new pick instead. For the
- * calendar-local picking people actually do, that is the same entry an
+ * evict the entries furthest (in days) from the new pick instead. For the
+ * calendar-local picking people actually do, those are the same entries an
  * insertion-order queue would have dropped, and it keeps `applySelection` pure.
- * `dates` is kept sorted ascending, so equal distances resolve to the earlier date.
+ * `dates` is kept sorted ascending, so equal distances drop the earlier date.
+ *
+ * Every distance is measured once and the `keep` nearest entries stay, in their
+ * original order. Dropping one entry per scan cost a full pass per dropped date
+ * on a long host-supplied list, and never ended when a distance was not a number.
  */
-function dropFurthest(dates: readonly PlainDate[], from: PlainDate): PlainDate[] {
-  let index = -1;
-  let furthest = -1;
-  for (let i = 0; i < dates.length; i += 1) {
-    const date = dates[i];
-    if (!date) continue;
+function keepNearest(dates: readonly PlainDate[], from: PlainDate, keep: number): PlainDate[] {
+  if (keep <= 0) return [];
+  const distances = dates.map((date) => {
     const distance = Math.abs(diffInDays(from, date));
-    if (distance > furthest) {
-      furthest = distance;
-      index = i;
-    }
-  }
-  return index < 0 ? [...dates] : dates.filter((_, i) => i !== index);
+    // A date with a broken field has no distance. It is dropped before any other.
+    return Number.isFinite(distance) ? distance : Infinity;
+  });
+  const order = dates.map((_, index) => index);
+  order.sort((a, b) => {
+    const left = distances[a] ?? Infinity;
+    const right = distances[b] ?? Infinity;
+    if (left < right) return -1;
+    if (left > right) return 1;
+    // Equal distances keep the later date, as one-by-one eviction did.
+    return b - a;
+  });
+  const kept = new Set(order.slice(0, keep));
+  return dates.filter((_, index) => kept.has(index));
 }
 
 function applyRange(request: SelectionRequest): SelectionResult {

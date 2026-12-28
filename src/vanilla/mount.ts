@@ -8,26 +8,40 @@
  */
 
 import { createDatePicker as createEngine } from '../core/engine';
-import { resolveFormatters, resolveLocale } from '../core/intl';
+import { reportHostError, resolveFormatters, resolveLocale } from '../core/intl';
 import { formatForInput } from '../core/parse';
-import { fromISODate, plainTime, toISODate } from '../core/plain-date';
+import {
+  fromISODate,
+  fromObjectPrototype,
+  isSameDay,
+  plainTime,
+  toISODate,
+} from '../core/plain-date';
+import { selectionEquals } from '../core/selection';
 import type {
   CalendarSnapshot,
   ChangeMeta,
   DatePickerEngineApi,
+  DayEvaluation,
   EngineOptions,
   PlainDate,
   SelectionValue,
   ValueInput,
 } from '../core/types';
-import { createRenderer, dayKeyOf, type PresentationOptions, type RenderConfig } from './renderer';
+import { documentProperty } from './dom';
+import {
+  createRenderer,
+  dayKeyWithin,
+  type PresentationOptions,
+  type RenderConfig,
+} from './renderer';
 
 /* -------------------------------------------------------------------------- */
 /*                                   Options                                  */
 /* -------------------------------------------------------------------------- */
 
 export interface VanillaOptions extends EngineOptions, PresentationOptions {
-  /** Text written back into an attached input. Defaults to a round-trippable form. */
+  /** Text for an attached input. Defaults to the dates in the numeric form of the locale. */
   formatValue?: (value: SelectionValue, snapshot: CalendarSnapshot) => string;
   /** Popover: open when the input is focused or clicked. Default `true`. */
   openOnFocus?: boolean;
@@ -63,8 +77,8 @@ export interface DatePickerEventMap {
   clear: DatePickerChangeDetail;
   open: undefined;
   close: undefined;
-  /** The first day of the newly visible month. */
-  monthchange: PlainDate;
+  /** The first visible month changed. `month` is its first day. */
+  monthchange: { readonly month: PlainDate };
 }
 
 export interface DatePickerInstance {
@@ -119,9 +133,16 @@ const PRESENTATION_ONLY = new Set<string>([
   'container',
 ]);
 
-/* The three callbacks the instance wraps. They must never reach the engine from
+/* The four callbacks the instance wraps. The engine always holds the wrappers,
+   and each wrapper calls the host callback that is in the options at that
+   moment. A host callback must never reach the engine from the options or from
    a user patch, or `update({ onChange })` would silently unhook the emitter. */
-const INTERCEPTED = new Set<string>(['onChange', 'onComplete', 'onMonthChange']);
+const INTERCEPTED = new Set<string>([
+  'onChange',
+  'onComplete',
+  'onMonthChange',
+  'onInvalidSelection',
+]);
 
 interface Host {
   /** Where the root lives while visible. */
@@ -132,6 +153,15 @@ interface Host {
 }
 
 type Emitter = Map<DatePickerEventName, Set<(detail: unknown) => void>>;
+
+/**
+ * Copy the options, and an optional patch over them, onto an object with no
+ * prototype. A key the host never set then reads as `undefined`, even on a page
+ * where another script has polluted `Object.prototype`.
+ */
+function ownOptions(options: VanillaOptions, patch?: Partial<VanillaOptions>): VanillaOptions {
+  return Object.assign(Object.create(null) as VanillaOptions, options, patch);
+}
 
 function splitEngineOptions(options: Partial<VanillaOptions>): Partial<EngineOptions> {
   const out: Record<string, unknown> = {};
@@ -173,7 +203,10 @@ function toRenderConfig(
   };
 }
 
-/** Round-trippable text for an attached input: whatever `parseInput` reads back. */
+/**
+ * Text for an attached input. `parseInput` reads one date or one range back. It
+ * does not read back a list of two or more dates in `multiple` mode.
+ */
 function defaultInputText(snapshot: CalendarSnapshot, locale: string): string {
   const { range, dates } = snapshot.value;
   if (range.start || range.end) {
@@ -195,23 +228,35 @@ function createInstance(
   initialOptions: VanillaOptions,
   host: Host,
 ): DatePickerInstance {
-  let options: VanillaOptions = { ...initialOptions };
+  let options: VanillaOptions = ownOptions(initialOptions);
   let destroyed = false;
   let isOpen = !host.floating;
   let rendering = false;
+  /** True while Escape hands focus back to the input. That focus must not reopen the panel. */
+  let restoringFocus = false;
+  /** True while text that was already in the input is read. Nothing is reported for it. */
+  let adopting = false;
   let hoveredKey: string | null = null;
   /** Snapshot of the value when a popover opened, so `Cancel` can restore it. */
   let valueOnOpen: SelectionValue | null = null;
+  /** Counts the changes that were reported, and the count when the panel opened. */
+  let reportedChanges = 0;
+  let changesOnOpen = 0;
+  /** The text the picker last wrote into the input. It names the selection already. */
+  let writtenText: string | null = null;
+  /** The selection and the locale that text was written for. */
+  let writtenFor: { value: SelectionValue; locale: string } | null = null;
 
   const emitter: Emitter = new Map();
   const cleanups: (() => void)[] = [];
-  const win = doc.defaultView;
+  const win = documentProperty(doc, 'defaultView');
 
   const engine = createEngine({
     ...splitEngineOptions(options),
     onChange: handleChange,
     onComplete: handleComplete,
     onMonthChange: handleMonthChange,
+    onInvalidSelection: handleInvalidSelection,
   });
 
   /* Rebuilt only when options change: `render` runs on every engine notification
@@ -238,23 +283,47 @@ function createInstance(
     return { value: engine.getValue(), selection: value, meta };
   }
 
+  /* The engine calls these four wrappers. Each one returns at once while text
+     that was already in the input is read, so that read reaches no host
+     callback and no listener. Otherwise the host callback runs first. The work
+     of the binding itself sits in a `finally` block, so it runs even when the
+     host callback throws. The engine catches that error and reports it. */
+
   function handleChange(value: SelectionValue, meta: ChangeMeta): void {
-    options.onChange?.(value, meta);
-    const detail = detailFor(value, meta);
-    if (meta.reason === 'clear') emit('clear', detail);
-    emit('change', detail);
-    syncInput();
+    if (adopting) return;
+    reportedChanges += 1;
+    try {
+      options.onChange?.(value, meta);
+    } finally {
+      const detail = detailFor(value, meta);
+      if (meta.reason === 'clear') emit('clear', detail);
+      emit('change', detail);
+      syncInput();
+    }
   }
 
   function handleComplete(value: SelectionValue, meta: ChangeMeta): void {
-    options.onComplete?.(value, meta);
-    emit('complete', detailFor(value, meta));
-    if (isOpen && dismissible() && options.closeOnComplete !== false) close();
+    if (adopting) return;
+    try {
+      options.onComplete?.(value, meta);
+    } finally {
+      emit('complete', detailFor(value, meta));
+      if (isOpen && dismissible() && options.closeOnComplete !== false) close();
+    }
   }
 
   function handleMonthChange(month: PlainDate): void {
-    options.onMonthChange?.(month);
-    emit('monthchange', { month });
+    if (adopting) return;
+    try {
+      options.onMonthChange?.(month);
+    } finally {
+      emit('monthchange', { month });
+    }
+  }
+
+  function handleInvalidSelection(date: PlainDate, evaluation: DayEvaluation): void {
+    if (adopting) return;
+    options.onInvalidSelection?.(date, evaluation);
   }
 
   /* --------------------------------- render -------------------------------- */
@@ -278,9 +347,9 @@ function createInstance(
    * from a nav button, a select or the page at large.
    */
   function restoreDayFocus(snapshot: CalendarSnapshot): void {
-    const active = doc.activeElement;
+    const active = documentProperty(doc, 'activeElement');
     if (!active || !root.contains(active)) return;
-    const activeKey = dayKeyOf(active);
+    const activeKey = dayKeyWithin(active, root);
     if (activeKey === null) return;
     const wanted = toISODate(snapshot.focusedDate);
     if (activeKey !== wanted) renderer.focusDay(wanted);
@@ -294,6 +363,18 @@ function createInstance(
       ? options.formatValue(snapshot.value, snapshot)
       : defaultInputText(snapshot, resolveLocale(options.locale));
     if (input.value !== text) input.value = text;
+    // Read back from the field, because an input drops line breaks from its value.
+    writtenText = input.value;
+    writtenFor = { value: snapshot.value, locale: snapshot.locale };
+  }
+
+  /** `syncInput` for the calls outside the engine, which catches what a host function throws. */
+  function refreshInput(): void {
+    try {
+      syncInput();
+    } catch (error) {
+      reportHostError('options.formatValue', error);
+    }
   }
 
   /* ------------------------------- delegation ------------------------------- */
@@ -349,7 +430,7 @@ function createInstance(
         if (dismissible()) close();
         break;
       case 'cancel':
-        if (valueOnOpen) engine.setValue(valueOnOpen);
+        restoreValueOnOpen();
         if (dismissible()) close();
         break;
       case 'backdrop':
@@ -360,8 +441,31 @@ function createInstance(
     }
   }
 
+  /**
+   * Puts back the value the panel opened with. Setting it when there is nothing to undo
+   * would report a change and rewrite the field, so that is skipped. A host that controls
+   * the value may not have stored a change, so a reported change counts as well, and so
+   * does the start of a range that is still pending from an earlier visit.
+   */
+  function restoreValueOnOpen(): void {
+    if (!valueOnOpen) return;
+    const { start, end } = valueOnOpen.range;
+    const openStart = end ? null : start;
+    const { anchor, value } = engine.getSnapshot();
+    const pending = anchor !== null && !isSameDay(anchor, openStart);
+    if (reportedChanges !== changesOnOpen || pending || !selectionEquals(valueOnOpen, value)) {
+      engine.setValue(valueOnOpen);
+      return;
+    }
+    // The panel still opens on the days, the field and the selected date the next time.
+    engine.setView('day');
+    engine.setActiveField(openStart ? 'end' : 'start');
+    const selected = start ?? valueOnOpen.dates[0];
+    if (selected) engine.focusDate(selected);
+  }
+
   function onPointerOver(event: Event): void {
-    const key = dayKeyOf(event.target as Element | null);
+    const key = dayKeyWithin(event.target as Element | null, root);
     if (key === hoveredKey) return;
     hoveredKey = key;
     engine.hover(key ? fromISODate(key) : null);
@@ -408,7 +512,15 @@ function createInstance(
     if (event.key === 'Escape' && isOpen && dismissible()) {
       event.preventDefault();
       close();
-      host.input?.focus();
+      /* `focus()` runs the input's focus listener before it returns, and that
+         listener opens the panel. Without the flag Escape would close the panel
+         and open it again at once, with no way out for a keyboard user. */
+      restoringFocus = true;
+      try {
+        host.input?.focus();
+      } finally {
+        restoringFocus = false;
+      }
       return;
     }
     if (event.key === 'Tab' && isOpen && dismissible()) {
@@ -416,23 +528,33 @@ function createInstance(
       return;
     }
     const target = event.target as Element | null;
-    if (!target || dayKeyOf(target) === null) return;
+    if (!target || dayKeyWithin(target, root) === null) return;
     if (engine.handleKeyDown(event)) {
       renderer.focusDay(toISODate(engine.getSnapshot().focusedDate));
     }
   }
 
-  /** Keeps Tab inside the floating panel; the input itself counts as inside. */
+  /**
+   * Keeps Tab inside an open popover, modal or sheet. Tab on the last control
+   * moves focus to the first one. Shift+Tab on the first control moves it to the
+   * last one. The input that a popover is attached to is outside that cycle.
+   */
   function trapFocus(event: KeyboardEvent): void {
     const items = renderer.focusables();
     const first = items[0];
     const last = items[items.length - 1];
     if (!first || !last) return;
-    const active = doc.activeElement;
+    const active = documentProperty(doc, 'activeElement');
+    // A click can put the focus on a day that is not the tab stop, such as one past
+    // `maxDate`. When no control follows that day, Tab goes to the first one as well.
+    const onLaterDay =
+      active !== null &&
+      dayKeyWithin(active, root) !== null &&
+      (last.compareDocumentPosition(active) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
     if (event.shiftKey && (active === first || !root.contains(active))) {
       event.preventDefault();
       last.focus();
-    } else if (!event.shiftKey && active === last) {
+    } else if (!event.shiftKey && (active === last || onLaterDay)) {
       event.preventDefault();
       first.focus();
     }
@@ -461,8 +583,9 @@ function createInstance(
     root.style.position = 'absolute';
     const width = root.offsetWidth || rect.width;
     const height = root.offsetHeight;
-    const viewportWidth = doc.documentElement.clientWidth || win.innerWidth;
-    const viewportHeight = doc.documentElement.clientHeight || win.innerHeight;
+    const page = documentProperty(doc, 'documentElement');
+    const viewportWidth = page.clientWidth || win.innerWidth;
+    const viewportHeight = page.clientHeight || win.innerHeight;
 
     const spaceBelow = viewportHeight - rect.bottom - gap;
     const spaceAbove = rect.top - gap;
@@ -477,7 +600,7 @@ function createInstance(
     // own coordinate space so the panel works in `body` and in a scrolled div.
     let originX = win.scrollX;
     let originY = win.scrollY;
-    if (host.container !== doc.body && host.container !== doc.documentElement) {
+    if (host.container !== documentProperty(doc, 'body') && host.container !== page) {
       const parent = host.container.getBoundingClientRect();
       originX = host.container.scrollLeft - parent.left;
       originY = host.container.scrollTop - parent.top;
@@ -521,6 +644,7 @@ function createInstance(
     if (destroyed || isOpen) return;
     isOpen = true;
     valueOnOpen = engine.getSnapshot().value;
+    changesOnOpen = reportedChanges;
     if (!root.isConnected) host.container.appendChild(root);
     root.style.display = '';
     render();
@@ -563,7 +687,10 @@ function createInstance(
     render();
   }
 
-  /** Opens on focus, parses what is typed, and restores the input on destroy. */
+  /**
+   * Opens on focus, parses what is typed, reads the text that is already in the
+   * input and restores the attributes of the input on destroy.
+   */
   function bindInput(input: HTMLInputElement): void {
     const previousAutocomplete = input.getAttribute('autocomplete');
     input.setAttribute('autocomplete', 'off');
@@ -577,7 +704,26 @@ function createInstance(
     });
 
     const requestOpen = (): void => {
-      if (options.openOnFocus !== false) open();
+      if (!restoringFocus && options.openOnFocus !== false) open();
+    };
+    // Text the picker wrote itself is not read again. In `multiple` mode that would
+    // take the date out of the list. The same text has to be read when the selection
+    // is another one by now, or when a new locale reads it as another day.
+    const isTyped = (): boolean => {
+      if (input.value !== writtenText || !writtenFor) return true;
+      const { value, locale } = engine.getSnapshot();
+      return locale !== writtenFor.locale || !selectionEquals(value, writtenFor.value);
+    };
+    // A host may move the focus from `onChange`. The browser then sends `change` while
+    // the text is still being read, and reading it twice would take the date out again.
+    let reading = false;
+    const readText = (): boolean => {
+      reading = true;
+      try {
+        return engine.parseInput(input.value);
+      } finally {
+        reading = false;
+      }
     };
     listen(input, 'focus', requestOpen);
     listen(input, 'click', requestOpen);
@@ -587,16 +733,50 @@ function createInstance(
         open();
       } else if (event.key === 'Escape') {
         close();
-      } else if (event.key === 'Enter' && engine.parseInput(input.value)) {
+      } else if (event.key === 'Enter' && isTyped()) {
+        const before = reportedChanges;
+        if (!readText()) return;
         event.preventDefault();
+        // A date that was selected already reports no change, so its text is written here.
+        // After a reported change it was written, and the host may have replaced it since.
+        if (reportedChanges === before) refreshInput();
       }
     });
     listen(input, 'change', () => {
-      engine.parseInput(input.value);
+      if (!isTyped()) return;
+      if (!reading) readText();
       syncInput();
     });
 
-    syncInput();
+    /* Text the page already put in the field is read like typed text, so a date
+       the server rendered becomes the selection. It is the first state of the
+       picker, as a `defaultValue` is. No `onChange`, `onComplete`,
+       `onMonthChange` or `onInvalidSelection` of the host runs for it, and no
+       event is emitted. The field is rewritten only when the text gave a
+       selection. An empty picker must never blank a field it did not fill. A
+       picker that starts with a value, or whose value the host controls, still
+       writes its own text. */
+    const adopt = options.value === undefined && input.value !== '' && engine.getSnapshot().isEmpty;
+    if (adopt) {
+      adopting = true;
+      try {
+        if (engine.parseInput(input.value)) {
+          // The end of a range was picked last, so the focus and the view are on it.
+          // They go where a `defaultValue` would have put them.
+          const { value } = engine.getSnapshot();
+          engine.setValue(value);
+          const month = options.defaultMonth ?? value.range.start ?? value.dates[0];
+          if (month) engine.goToMonth(month);
+        } else {
+          // A range whose start passes and whose end is refused gives no selection.
+          // The start is cleared again and the text stays as it is.
+          engine.clear();
+        }
+      } finally {
+        adopting = false;
+      }
+    }
+    if (!adopt || !engine.getSnapshot().isEmpty) syncInput();
   }
 
   return {
@@ -604,10 +784,24 @@ function createInstance(
     element: root,
     update(next: Partial<VanillaOptions>): void {
       if (destroyed || !next) return;
-      options = { ...options, ...next };
+      // Text that the page or the visitor put in the input is left alone.
+      const ownText = !!host.input && host.input.value === writtenText;
+      const before = engine.getSnapshot();
+      options = ownOptions(options, next);
       renderConfig = toRenderConfig(options, host.floating ? 'popover' : 'inline');
       engine.setOptions(splitEngineOptions(next));
       render();
+      if (ownText) {
+        // A new `value`, `mode`, `locale` or `formatValue` can change the text.
+        refreshInput();
+      } else {
+        // The text written last names the old selection now, or another day in a new locale.
+        // Typed again it is the text of the visitor, so a later update must not replace it.
+        const after = engine.getSnapshot();
+        if (before.locale !== after.locale || !selectionEquals(before.value, after.value)) {
+          writtenText = null;
+        }
+      }
     },
     getValue<T = SelectionValue>(): T {
       return engine.getValue<T>();
@@ -683,17 +877,27 @@ export function createDatePicker(
  * Attach a popover calendar to an `<input>`: it opens on focus, writes the
  * formatted value back, parses what the user types, and closes on Escape, on an
  * outside click or once the selection is complete.
+ *
+ * Text that is already in the input is read once, as typed text is, when the
+ * picker starts with no selection and no `value` option. A date or range that
+ * the text gives is the first selection of the picker, as a `defaultValue` is.
+ * No `onChange`, `onComplete`, `onMonthChange` or `onInvalidSelection` runs for
+ * it and no event is emitted. Text that gives no selection stays as it is.
  */
 export function attachDatePicker(
   input: HTMLInputElement,
   options: VanillaOptions = {},
 ): DatePickerInstance {
   const doc = input.ownerDocument;
+  /* `container` is read from the host's own object, before `createInstance`
+     copies the options. A value that only a polluted `Object.prototype` supplies
+     must not decide where the panel is appended. */
+  const container = fromObjectPrototype(options, 'container') ? undefined : options.container;
   return createInstance(
     doc,
     { variant: 'popover', ...options },
     {
-      container: options.container ?? doc.body,
+      container: container ?? documentProperty(doc, 'body'),
       input,
       floating: true,
     },

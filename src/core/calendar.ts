@@ -16,6 +16,7 @@ import {
   addMonths,
   endOfMonth,
   fromEpochDay,
+  fromObjectPrototype,
   getISOWeek,
   isAfter,
   isBefore,
@@ -278,7 +279,9 @@ export function buildMonths(input: BuildCalendarInput): MonthInfo[] {
       try {
         const produced = dayMeta(date);
         if (produced != null && typeof produced === 'object') {
-          isHoliday = !!produced.holiday;
+          // A flag that only a polluted `Object.prototype` supplies was never
+          // set by the host. Without this check it would mark every day.
+          isHoliday = !!produced.holiday && !fromObjectPrototype(produced, 'holiday');
           meta = produced;
         }
       } catch (error) {
@@ -473,7 +476,9 @@ export function buildYearOptions(
   if (last < view.year) last = view.year;
 
   const years: YearOption[] = [];
-  for (let year = first; year <= last; year += 1) {
+  // A view year that is not finite, or too large to add 1 to, never reaches `last`.
+  // `first` and `last` are at most `past + future` years apart, so the count ends it.
+  for (let year = first; year <= last && years.length <= past + future; year += 1) {
     years.push({
       year,
       label: formatters.year({ year, month: 1, day: 1 }, locale),

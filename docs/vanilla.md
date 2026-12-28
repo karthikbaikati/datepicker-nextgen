@@ -58,14 +58,31 @@ What you get for free:
 - `ArrowDown` in the input opens the panel; `Escape` closes it and returns focus to the input.
 - Whatever the user types is parsed on `Enter`, on `change`, and on blur — ISO, locale-numeric,
   `"Sep 4 – Sep 25"`, `"next friday"`, `"+2w"`. Parsed dates run through the same constraint
-  pipeline as clicks.
+  pipeline as clicks. Text the picker wrote itself is not read again, so `Enter` in an unchanged
+  field is left to the form around it.
 - The formatted value is written back into the input on every change. Override the text with
-  `formatValue(selection, snapshot)`.
+  `formatValue(selection, snapshot)`. `update()` writes it too, as long as the input still holds the
+  text the picker wrote last.
+- Text that is already in the input when the picker attaches is read like typed text, so a date the
+  server rendered becomes the selection. This happens when the picker starts with no selection and
+  no `value` option is set. It is the first state of the picker, as a `defaultValue` is, so
+  `onChange`, `onComplete`, `onMonthChange` and `onInvalidSelection` do not run for it and no event
+  is emitted. Read `picker.getValue()` after attaching to get it. Text that gives no selection is
+  left in the input as it is, and so is a range whose end is refused. A picker that starts with a
+  selection, or that has a `value` option, writes its own text over the input instead.
+- In `week`, `month`, `quarter` and `year` mode the first day in that text has to be a day that can
+  be picked. Otherwise the text gives no selection. Pass `defaultValue` for such a value.
+- In `multiple` mode one date is read from that text. A list of dates is left as text and the picker
+  starts empty, so pass the list as `defaultValue`.
+- Numbers such as `04/09/2026` are read in the order of the picker's `locale`. With no `locale`
+  option that is the visitor's own locale, so render the text in a fixed `locale` that the picker
+  also gets, or render ISO text such as `2026-09-04`, which reads the same in every locale.
 - Placement without a positioning library: below the anchor, flipped above when there is no room,
   clamped horizontally to the viewport. The chosen side is exposed as `data-placement`.
 - Closes on outside click, on `Escape`, and once the selection is complete (`closeOnComplete`,
   default `true`).
-- Focus is trapped in the panel while it is open, with the input counting as inside.
+- Focus is trapped in the panel while it is open. `Tab` and `Shift+Tab` cycle through the controls
+  inside the panel, and the input is not part of that cycle. `Escape` returns focus to the input.
 - `autocomplete="off"`, `aria-haspopup="dialog"` and a live `aria-expanded` are set on the input,
   and all three are restored on `destroy()`.
 
@@ -155,18 +172,25 @@ off();
 | `showTime`          | `boolean`                                     | `true` when `time.enabled`                      |
 | `showLiveRegion`    | `boolean`                                     | `true`                                          |
 
-`Cancel` restores the value the panel had when it opened — that snapshot is taken in `open()`.
+`Cancel` restores the value the panel had when it opened. That snapshot is taken in `open()`. When
+there is nothing to undo, `Cancel` reports no change and leaves the input as it is. The calendar
+goes back to its days and to the selected date, if there is one. That can call `onMonthChange` and
+`onFocusChange` and emit `monthchange`.
+
+`Apply` is disabled while the selection is incomplete. In `range` mode it is also disabled while
+`snapshot.validation.valid` is `false`. While that check fails, the footer shows
+`snapshot.validation.message` in place of the summary, in every mode.
 
 ### Popover behaviour
 
-| Option            | Type                              | Default              | Effect                                    |
-| ----------------- | --------------------------------- | -------------------- | ----------------------------------------- |
-| `formatValue`     | `(selection, snapshot) => string` | round-trippable text | What is written into an attached input    |
-| `openOnFocus`     | `boolean`                         | `true`               | Open when the input is focused or clicked |
-| `closeOnComplete` | `boolean`                         | `true`               | Close once the selection is complete      |
-| `autoFocus`       | `boolean`                         | `true`               | Move focus into the calendar on open      |
-| `offset`          | `number`                          | `8`                  | Pixels between the input and the panel    |
-| `container`       | `HTMLElement`                     | `document.body`      | Where the panel is appended               |
+| Option            | Type                              | Default           | Effect                                    |
+| ----------------- | --------------------------------- | ----------------- | ----------------------------------------- |
+| `formatValue`     | `(selection, snapshot) => string` | the dates as text | What is written into an attached input    |
+| `openOnFocus`     | `boolean`                         | `true`            | Open when the input is focused or clicked |
+| `closeOnComplete` | `boolean`                         | `true`            | Close once the selection is complete      |
+| `autoFocus`       | `boolean`                         | `true`            | Move focus into the calendar on open      |
+| `offset`          | `number`                          | `8`               | Pixels between the input and the panel    |
+| `container`       | `HTMLElement`                     | `document.body`   | Where the panel is appended               |
 
 ## The custom element
 
@@ -226,9 +250,16 @@ Attributes cover the flat, serializable options. Booleans are HTML-style: presen
 | `today`                                                                                                                                                                     | `today`               | Freeze "today"                                                                                                                              |
 | `month` / `default-month`                                                                                                                                                   | same                  |                                                                                                                                             |
 | `show-header` `show-duration-badge` `show-fields` `show-nav` `show-nav-selects` `show-month-captions` `show-weekdays` `show-presets` `show-clear` `show-footer` `show-time` | presentation          | Boolean                                                                                                                                     |
-| `for`                                                                                                                                                                       | —                     | The `id` of an `<input>`. When set, the element attaches a **popover** to that input instead of rendering inline. Read once on connect.     |
+| `for`                                                                                                                                                                       | —                     | The `id` of a text `<input>`. When set, the element attaches a **popover** to that input instead of rendering inline. Read once on connect. |
 
 Every attribute except `for` is observed: change it at runtime and the picker updates in place.
+
+`for` binds only to a text input. That is an `<input>` whose `type` is `text`, `search`, `tel` or
+`url`, or an `<input>` with no `type`. When the `id` belongs to anything else, one `console.error`
+is logged, the target is left alone and the picker renders inline. Text that is already in a bound
+input is read as described under [Attach to an input](#attach-to-an-input). No `change` or
+`complete` event is dispatched for that first selection, and an `onChange` set through the `options`
+property does not run for it.
 
 ### Properties
 
@@ -346,6 +377,10 @@ manages. That text is locale-dependent, so post ISO in hidden fields instead:
   });
 </script>
 ```
+
+A date the server already rendered into the input is read while `attachDatePicker()` runs. No
+callback and no event reports that first selection. Read `picker.getValue()` once after attaching to
+fill the hidden fields on first load.
 
 **Re-initialise after a partial page update.** Turbo, htmx and friends replace DOM nodes; the
 instance attached to the old node is stale. Destroy it and mount again:

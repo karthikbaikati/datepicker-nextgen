@@ -1009,6 +1009,35 @@ describe('options: presets', () => {
         },
       ),
     ],
+    [
+      'a range whose start throws when read',
+      {
+        start: new Proxy(
+          {},
+          {
+            get: () => {
+              throw new Error('trap');
+            },
+          },
+        ),
+        end: null,
+      },
+    ],
+    [
+      'a date list with an entry that throws when read',
+      {
+        dates: [
+          new Proxy(
+            {},
+            {
+              get: () => {
+                throw new Error('trap');
+              },
+            },
+          ),
+        ],
+      },
+    ],
     ['a function', () => sep(10)],
   ])('survives a preset whose getValue returns %s', (_label, value) => {
     const presets = [{ id: 'garbage', label: 'Garbage', getValue: () => value as never }];
@@ -1154,6 +1183,19 @@ describe('options: constraints and predicates', () => {
         picker.getSnapshot();
         picker.select(sep(10));
       }).not.toThrow();
+    }
+  });
+
+  it('survives an isDateUnavailable answer whose message is not text', () => {
+    const notText: unknown[] = [Symbol('sold out'), Object.create(null), 42, ['a', 'b']];
+    for (const message of notText) {
+      const answer = { selectable: false, reason: 'custom', message };
+      const picker = engine({ isDateUnavailable: () => answer as never });
+      expect(() => picker.getSnapshot()).not.toThrow();
+      const blocked = picker.getSnapshot().months[0]?.days.find((day) => day.inCurrentMonth);
+      expect(blocked?.isDisabled).toBe(true);
+      expect(blocked?.disabledMessage).toBe('Not available');
+      expect(blocked?.ariaLabel).toContain('Not available');
     }
   });
 

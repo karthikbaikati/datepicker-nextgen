@@ -86,8 +86,8 @@ types through the call.
 `getInputProps` is a small state machine of its own: what the user types is held as a _draft_ and
 only committed on `Enter` or `blur`. A commit that fails to parse marks the input `aria-invalid` and
 keeps the text; `Escape` reverts to the formatted value; any change to the selection from elsewhere
-drops the draft. Key events are stopped inside the input so the calendar's `t`, arrows and
-`Backspace` do not eat the typing.
+drops the draft. Key events other than `Tab` are stopped inside the input so the calendar's `t`,
+arrows and `Backspace` do not eat the typing.
 
 ## A complete custom calendar
 
@@ -449,7 +449,9 @@ export function Picker() {
 Break one of these and things get subtly wrong; keep them and the engine is boring in the best way.
 
 1. **Never mutate a snapshot.** It is a value object, shared with every subscriber and reused
-   between changes. Treat it as frozen.
+   between changes. Treat it as frozen. The selection in `snapshot.value` is frozen, and so is the
+   value `onChange` receives. A write to either throws a `TypeError` in strict mode. Copy the dates
+   before you sort or edit them.
 2. **Don't hold onto `snapshot.months` across changes.** Read from the current snapshot every render.
 3. **Pass stable identities for `presets`, `formatters`, `labels`, `dayMeta` and `time`.** They are
    diffed by reference. Module scope, or `useMemo` / `computed`.

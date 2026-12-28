@@ -27,6 +27,7 @@ import type {
 
 import { createDatePicker } from '../core/engine';
 import { formatForInput, localeDatePlaceholder } from '../core/parse';
+import { fromObjectPrototype } from '../core/plain-date';
 import type {
   ActiveField,
   CalendarSnapshot,
@@ -45,6 +46,8 @@ import type {
   SelectionValue,
   ValueInput,
 } from '../core/types';
+import { activeElement, documentBody } from './dom';
+import { noteKeyPress, sawLastKeyPress } from './last-key';
 
 /* -------------------------------------------------------------------------- */
 /*                                Public types                                */
@@ -150,6 +153,17 @@ const SYNCED_OPTION_KEYS: readonly (keyof EngineOptions)[] = [
   'isDateUnavailable',
 ];
 
+/**
+ * Reads one option the way the engine does. The engine copies own options only,
+ * so a value that only a polluted `Object.prototype` supplies reads as unset.
+ */
+function ownOption<K extends keyof EngineOptions>(
+  options: EngineOptions,
+  key: K,
+): EngineOptions[K] | undefined {
+  return fromObjectPrototype(options, key) ? undefined : options[key];
+}
+
 /** Modes whose value lives in `value.range` rather than `value.dates`. */
 const RANGE_MODES: ReadonlySet<string> = new Set(['range', 'week', 'month', 'quarter', 'year']);
 
@@ -195,7 +209,10 @@ function mergeProps(base: DatePickerProps, extra?: DatePickerProps): DatePickerP
   const merged: DatePickerProps = { ...base };
   for (const key of Object.keys(extra)) {
     const userValue = extra[key];
-    const baseValue = merged[key];
+    // A key `base` leaves out must read as absent. A polluted `Object.prototype`
+    // would otherwise answer for it, and a planted `style` would be merged onto
+    // the element.
+    const baseValue = fromObjectPrototype(merged, key) ? undefined : merged[key];
 
     if (key === 'className') {
       merged.className = joinClassNames(baseValue, userValue);
@@ -248,6 +265,27 @@ export function dayMetaText(value: unknown): string | undefined {
   return undefined;
 }
 
+/**
+ * Reads one optional field of an object the host supplied: a `dayMeta` result,
+ * one of its dots or a preset. A value that only a polluted `Object.prototype`
+ * supplies was never set by the host, so it reads as absent. An own field and a
+ * class getter are returned as before.
+ */
+export function dayMetaField(source: object | null | undefined, key: string): unknown {
+  if (source === null || source === undefined) return undefined;
+  return fromObjectPrototype(source, key) ? undefined : (source as Record<string, unknown>)[key];
+}
+
+/**
+ * The hint text of one preset chip, for its `title` and for the hint that
+ * `PresetList` prints. The resolved hint wins over the hint the host wrote. Both
+ * fields are optional, so each is read from the preset itself. A preset that
+ * carries neither has no hint, whatever a polluted `Object.prototype` holds.
+ */
+export function presetHint(preset: ResolvedPreset): string | undefined {
+  return dayMetaText(dayMetaField(preset, 'resolvedHint') ?? dayMetaField(preset, 'hint'));
+}
+
 export function dayMetaDots(value: unknown): DayDot[] {
   if (!Array.isArray(value)) return [];
   const out: DayDot[] = [];
@@ -255,7 +293,8 @@ export function dayMetaDots(value: unknown): DayDot[] {
     if (typeof dot === 'string') {
       out.push({ color: dot, label: undefined });
     } else if (typeof dot === 'object' && dot !== null) {
-      const { color, label } = dot as { color?: unknown; label?: unknown };
+      const color = dayMetaField(dot, 'color');
+      const label = dayMetaField(dot, 'label');
       if (typeof color === 'string') {
         out.push({ color, label: typeof label === 'string' ? label : undefined });
       }
@@ -265,11 +304,44 @@ export function dayMetaDots(value: unknown): DayDot[] {
   return out;
 }
 
+/**
+ * A CSS property name starts with a letter, or with a hyphen when it is custom
+ * or prefixed. An array index such as `"0"` does not, and the element's style
+ * declaration refuses an indexed write.
+ */
+const STYLE_KEY_START = /^[A-Za-z-]/;
+
+/**
+ * Style keys that are built-in member names and never CSS properties. React
+ * calls `hasOwnProperty` on the style object it is given, so an own key of that
+ * name makes it throw. Every other key is assigned onto the element's
+ * `CSSStyleDeclaration`. There `length` and `parentRule` are read-only, which
+ * throws in strict mode, and the rest would replace a method.
+ */
+const NON_CSS_STYLE_KEYS: ReadonlySet<string> = new Set([
+  'constructor',
+  'getPropertyPriority',
+  'getPropertyValue',
+  'hasOwnProperty',
+  'isPrototypeOf',
+  'item',
+  'length',
+  'parentRule',
+  'propertyIsEnumerable',
+  'removeProperty',
+  'setProperty',
+  'toLocaleString',
+  'toString',
+  'valueOf',
+]);
+
 /** React rejects a string `style` outright; only a plain object of string/number values passes. */
 export function dayMetaStyle(value: unknown): Record<string, string | number> | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
   const out: Record<string, string | number> = {};
   for (const [property, entry] of Object.entries(value as Record<string, unknown>)) {
+    // Not a CSS property name, so React must never be handed it.
+    if (!STYLE_KEY_START.test(property) || NON_CSS_STYLE_KEYS.has(property)) continue;
     if (typeof entry === 'string' || typeof entry === 'number') out[property] = entry;
   }
   return out;
@@ -293,7 +365,7 @@ function dayClassName(day: DayInfo): string {
   if (day.isHovered) className += ' dpng-day--hovered';
   if (day.isFocused) className += ' dpng-day--focused';
 
-  const extra = day.meta?.className;
+  const extra = dayMetaField(day.meta, 'className');
   return typeof extra === 'string' && extra.trim() ? `${className} ${extra.trim()}` : className;
 }
 
@@ -323,7 +395,9 @@ function shouldEngineHandleKey(event: ReactKeyboardEvent): boolean {
     (closest as (s: string) => unknown).call(target, selector) != null;
 
   if (matches('.dpng-day')) return true;
-  if (matches('input, textarea, select, [contenteditable="true"]')) return false;
+  if (matches('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) {
+    return false;
+  }
   const isActivation = event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar';
   return !(isActivation && matches('button, a[href]'));
 }
@@ -404,18 +478,27 @@ export function useDatePicker(options: UseDatePickerOptions = EMPTY_OPTIONS): Us
     const patch: Record<string, unknown> = {};
     let changed = false;
     for (const key of SYNCED_OPTION_KEYS) {
-      if (!Object.is(previous[key], next[key])) {
-        patch[key] = next[key];
+      // When the host stops passing an option, the patch must clear it. A plain
+      // read would pick up a polluted prototype's value and hand it to the engine.
+      const value = ownOption(next, key);
+      if (!Object.is(ownOption(previous, key), value)) {
+        patch[key] = value;
         changed = true;
       }
     }
     if (changed) engine.setOptions(patch);
   });
 
+  const [drafts, setDrafts] = useState<InputDrafts>(NO_DRAFTS);
+
   const actions = useMemo<DatePickerActions>(
     () => ({
       select: (date, opts) => engine.select(date, opts),
-      clear: () => engine.clear(),
+      clear: () => {
+        engine.clear();
+        // Text that was typed and refused goes too, also when no date was selected.
+        setDrafts(NO_DRAFTS);
+      },
       applyPreset: (presetId) => engine.applyPreset(presetId),
       goToMonth: (date) => engine.goToMonth(date),
       nextMonth: (count) => engine.nextMonth(count),
@@ -433,8 +516,6 @@ export function useDatePicker(options: UseDatePickerOptions = EMPTY_OPTIONS): Us
   );
 
   /* ------------------------------ input drafts ----------------------------- */
-
-  const [drafts, setDrafts] = useState<InputDrafts>(NO_DRAFTS);
 
   // Any change to the selection (a click, a preset, a controlled update) makes a
   // half-typed input stale, so the draft is dropped and the formatted value wins.
@@ -462,31 +543,53 @@ export function useDatePicker(options: UseDatePickerOptions = EMPTY_OPTIONS): Us
    * on the page.
    */
   const rootElementRef = useRef<HTMLElement | null>(null);
-  const restoreFocusRef = useRef(false);
+  /** What had the focus when the key was pressed, or `null` when nothing is asked for. */
+  const restoreFocusRef = useRef<Element | null>(null);
 
   // Deliberately runs after every render rather than keying off `focusedDate`:
   // a key press that does not move the date must still clear the request, and
   // the guard below makes the no-op case free.
   useEffect(() => {
-    if (!restoreFocusRef.current) return;
-    restoreFocusRef.current = false;
+    const from = restoreFocusRef.current;
+    if (from === null) return;
+    restoreFocusRef.current = null;
     const root = rootElementRef.current;
     if (!root || typeof document === 'undefined') return;
+    const active = activeElement();
+    // Tab, a click or a host callback can move the focus to another control before this
+    // runs. It is taken back only when it was lost after a key press in this picker, or
+    // when it is on a control of the picker that is disabled now, as Clear is once it was
+    // pressed.
+    const lost =
+      active === null || active === documentBody()
+        ? sawLastKeyPress(root)
+        : root.contains(active) && active.matches(':disabled');
+    if (active !== from && !lost) return;
     const tabStop = root.querySelector<HTMLElement>('.dpng-day[tabindex="0"]');
-    if (tabStop && tabStop !== document.activeElement) tabStop.focus({ preventScroll: true });
+    if (tabStop && tabStop !== active) tabStop.focus({ preventScroll: true });
   });
+
+  // A host may move the focus from `onChange`. The field then loses it while its text is
+  // still being read, and reading the text twice would take the date out of a list again.
+  const readingRef = useRef(false);
 
   const commitInput = useCallback(
     (field: ActiveField, text: string) => {
+      if (readingRef.current) return;
       if (text.trim() === '') {
         setDrafts((current) => dropDraft(current, field));
         return;
       }
-      if (engine.parseInput(text, field)) {
-        setDrafts((current) => dropDraft(current, field));
-        return;
+      readingRef.current = true;
+      try {
+        if (engine.parseInput(text, field)) {
+          setDrafts((current) => dropDraft(current, field));
+        } else {
+          setDrafts((current) => ({ ...current, [field]: { text, invalid: true } }));
+        }
+      } finally {
+        readingRef.current = false;
       }
-      setDrafts((current) => ({ ...current, [field]: { text, invalid: true } }));
     },
     [engine],
   );
@@ -505,11 +608,14 @@ export function useDatePicker(options: UseDatePickerOptions = EMPTY_OPTIONS): Us
           'data-months': String(snapshot.months.length),
           'data-selecting': snapshot.isSelecting ? 'true' : 'false',
           onKeyDown: (event: ReactKeyboardEvent) => {
-            if (!shouldEngineHandleKey(event)) return;
             const root = event.currentTarget as HTMLElement | null;
+            const active = activeElement();
+            // Also for a key the engine leaves alone, such as Enter on a clear button.
+            if (root?.contains(active)) noteKeyPress(root);
+            if (!shouldEngineHandleKey(event)) return;
             rootElementRef.current = root;
             // Only chase focus if it was already inside the picker.
-            restoreFocusRef.current = !!root && root.contains(document.activeElement);
+            restoreFocusRef.current = root?.contains(active) ? active : null;
             engine.handleKeyDown(event);
           },
         },
@@ -566,8 +672,8 @@ export function useDatePicker(options: UseDatePickerOptions = EMPTY_OPTIONS): Us
           'aria-selected': day.ariaSelected,
           'aria-current': day.ariaCurrent,
           'aria-label': day.ariaLabel,
-          title: dayMetaText(day.meta?.tooltip),
-          style: dayMetaStyle(day.meta?.style),
+          title: dayMetaText(dayMetaField(day.meta, 'tooltip')),
+          style: dayMetaStyle(dayMetaField(day.meta, 'style')),
           'data-date': day.key,
           'data-today': flag(day.isToday),
           'data-selected': flag(day.isSelected),
@@ -627,7 +733,8 @@ export function useDatePicker(options: UseDatePickerOptions = EMPTY_OPTIONS): Us
     [engine, snapshot],
   );
 
-  const rangeSemantics: RangeSemantics = options.rangeSemantics === 'days' ? 'days' : 'nights';
+  const rangeSemantics: RangeSemantics =
+    ownOption(options, 'rangeSemantics') === 'days' ? 'days' : 'nights';
 
   /**
    * `ResolvedPreset.isActive` wants the context it was resolved against, which
@@ -674,7 +781,9 @@ export function useDatePicker(options: UseDatePickerOptions = EMPTY_OPTIONS): Us
           dir: 'auto',
           'aria-pressed': active,
           disabled: preset.disabled,
-          title: preset.resolvedHint ?? preset.hint,
+          // Shape-checked like `dayMeta` text. A raw preset can carry an object
+          // here, and React throws on one it cannot turn into a string.
+          title: presetHint(preset),
           'data-preset': preset.id,
           'data-active': flag(active),
           'data-disabled': flag(preset.disabled),
@@ -706,8 +815,8 @@ export function useDatePicker(options: UseDatePickerOptions = EMPTY_OPTIONS): Us
     (field: ActiveField, props?: DatePickerProps): DatePickerProps => {
       const isActive = snapshot.activeField === field;
       const filled = selectedDateFor(snapshot, field) !== null;
-      // Range validation (min/max nights, crossing a blocked date) is always a
-      // verdict on the end pick, so only that field is flagged.
+      // Only the end field is flagged, as in the vanilla renderer. The verdict can
+      // be about a lone start, a single date or a date list as well as the end pick.
       const invalid = !snapshot.validation.valid && field === 'end';
 
       let className = 'dpng-field';
@@ -735,10 +844,20 @@ export function useDatePicker(options: UseDatePickerOptions = EMPTY_OPTIONS): Us
 
   const getInputProps = useCallback(
     (field: ActiveField, props?: DatePickerProps): DatePickerProps => {
-      const draft = drafts[field];
+      // `drafts` has a key only for a field the user is typing in. A field with
+      // no draft must not take one from a polluted `Object.prototype`.
+      const draft = fromObjectPrototype(drafts, field) ? undefined : drafts[field];
       const selected = selectedDateFor(snapshot, field);
-      const value = draft ? draft.text : selected ? formatForInput(selected, snapshot.locale) : '';
+      const shown = selected ? formatForInput(selected, snapshot.locale) : '';
+      const value = draft ? draft.text : shown;
       const invalid = draft?.invalid ?? false;
+      // The text this field shows for the selection is not an edit. Reading it again could
+      // clear the date or drop the end of a range. A host may hold the text of the field
+      // itself, so a missing draft does not mean that nothing was typed.
+      const read = (text: string): void => {
+        if (text === shown) setDrafts((current) => dropDraft(current, field));
+        else commitInput(field, text);
+      };
 
       return mergeProps(
         {
@@ -759,15 +878,22 @@ export function useDatePicker(options: UseDatePickerOptions = EMPTY_OPTIONS): Us
             setDrafts((current) => ({ ...current, [field]: { text, invalid: false } }));
           },
           onBlur: (event: ReactFocusEvent<HTMLInputElement>) => {
-            commitInput(field, event.target.value);
+            read(event.target.value);
           },
           onKeyDown: (event: ReactKeyboardEvent<HTMLInputElement>) => {
             // The calendar's key bindings ("t" for today, arrows, Backspace)
             // would otherwise eat the user's typing on the way up to the root.
-            event.stopPropagation();
+            // Tab is not one of them, and a popover around the field needs it.
+            if (event.key !== 'Tab') event.stopPropagation();
             if (event.key === 'Enter') {
               event.preventDefault();
-              commitInput(field, event.currentTarget.value);
+              const text = event.currentTarget.value;
+              read(text);
+              // The date is selected already. Enter still brings the calendar to it.
+              if (selected && text === shown) {
+                engine.setView('day');
+                engine.focusDate(selected);
+              }
             } else if (event.key === 'Escape') {
               setDrafts((current) => dropDraft(current, field));
             }
@@ -776,7 +902,7 @@ export function useDatePicker(options: UseDatePickerOptions = EMPTY_OPTIONS): Us
         props,
       );
     },
-    [commitInput, drafts, snapshot],
+    [commitInput, drafts, engine, snapshot],
   );
 
   return useMemo<UseDatePickerReturn>(

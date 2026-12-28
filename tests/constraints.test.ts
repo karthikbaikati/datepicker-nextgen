@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   alwaysSelectable,
   clampSelection,
+  clampSelectionByRole,
   evaluateDate,
   evaluateRange,
+  evaluateSelection,
   findSelectable,
   isSelectable,
   nextBlockedAfter,
@@ -11,13 +13,14 @@ import {
   resolveConstraints,
 } from '../src/core/constraints';
 import { emptySelection } from '../src/core/selection';
-import { plainDate, toISODate } from '../src/core/plain-date';
+import { getWeekday, plainDate, toISODate } from '../src/core/plain-date';
 import type { ResolvedConstraints } from '../src/core/constraints';
 import type {
   ConstraintContext,
   DateConstraints,
   DateInput,
   DateRangeInput,
+  DayEvaluation,
   DisabledReason,
   PlainDate,
   RangeSemantics,
@@ -56,6 +59,36 @@ const rangeValue = (start: PlainDate | null, end: PlainDate | null): SelectionVa
   dates: [],
   range: { start, end },
 });
+
+/** No check-in on a Sunday. A check-out on a Sunday is fine. */
+const noSundayCheckIn = (date: PlainDate, context: ConstraintContext): boolean | DayEvaluation => {
+  if (context.activeField === 'start' && getWeekday(date) === 0) {
+    return { selectable: false, reason: 'custom', message: 'No Sunday check-ins.' };
+  }
+  return false;
+};
+
+/** What the rule above answers for a Sunday check-in. */
+const SUNDAY_CHECK_IN = { selectable: false, reason: 'custom', message: 'No Sunday check-ins.' };
+
+interface Recording {
+  readonly rules: ResolvedConstraints;
+  /** Every context the host rule was given, in the order it was asked. */
+  readonly seen: ConstraintContext[];
+}
+
+/** Constraints whose host rule blocks nothing and keeps every context it is given. */
+const recording = (options: DateConstraints = {}): Recording => {
+  const seen: ConstraintContext[] = [];
+  const rules = resolve({
+    ...options,
+    isDateUnavailable: (_date, context) => {
+      seen.push(context);
+      return false;
+    },
+  });
+  return { rules, seen };
+};
 
 describe('constraints: reason codes', () => {
   const constraints = resolve({
@@ -285,6 +318,8 @@ describe('constraints: blocklists and allowlists', () => {
       constraints.blockedRanges.map((r) => `${toISODate(r.start)}..${toISODate(r.end)}`),
     ).toEqual(['2026-09-03..2026-09-04', '2026-09-18..2026-09-20']);
     expect(reasonFor(sep(19), constraints)).toBe('blocked-range');
+    // The range listed second starts first. It has to be enforced as well.
+    expect(reasonFor(sep(3), constraints)).toBe('blocked-range');
   });
 
   it('treats a one-sided range object as a single day, never an open span', () => {
@@ -490,6 +525,102 @@ describe('constraints: evaluateRange', () => {
     expect(evaluateRange({ start: sep(5), end: sep(4) }, constraints, ctx()).reason).toBe(
       'min-nights',
     );
+  });
+
+  it('asks the host rule about both ends under the context it is given', () => {
+    const { rules, seen } = recording();
+    const given = ctx({ activeField: 'end', anchor: sep(1) });
+    expect(evaluateRange({ start: sep(4), end: sep(6) }, rules, given).selectable).toBe(true);
+    expect(seen).toHaveLength(2);
+    expect(seen[0]).toBe(given);
+    expect(seen[1]).toBe(given);
+
+    // 2026-09-06 is a Sunday. Asked under a context that names the start, it is refused.
+    const sundays = resolve({ isDateUnavailable: noSundayCheckIn });
+    expect(evaluateRange({ start: sep(4), end: sep(6) }, sundays, ctx())).toEqual(SUNDAY_CHECK_IN);
+    expect(evaluateRange({ start: sep(6), end: sep(9) }, sundays, given).selectable).toBe(true);
+  });
+});
+
+describe('constraints: a stored range answers to the host rule by role', () => {
+  // 2026-09-04 is a Friday, 2026-09-06 a Sunday and 2026-09-09 a Wednesday.
+  const sundays = resolve({ isDateUnavailable: noSundayCheckIn });
+
+  it('accepts a complete range that ends on a Sunday', () => {
+    const stay = rangeValue(sep(4), sep(6));
+    // Once a range is complete the context names the start again.
+    expect(evaluateSelection(stay, sundays, ctx())).toBeNull();
+    expect(evaluateSelection(stay, sundays, ctx({ activeField: 'end' }))).toBeNull();
+  });
+
+  it('refuses a complete range that starts on a Sunday, with the reason the rule gives', () => {
+    const stay = rangeValue(sep(6), sep(9));
+    expect(evaluateSelection(stay, sundays, ctx())).toEqual(SUNDAY_CHECK_IN);
+    // The verdict is the same when the context names the end.
+    expect(evaluateSelection(stay, sundays, ctx({ activeField: 'end' }))).toEqual(SUNDAY_CHECK_IN);
+  });
+
+  it('asks about the start with no anchor and about the end with the start as its anchor', () => {
+    const { rules, seen } = recording();
+    const stay = rangeValue(sep(4), sep(6));
+    // A context left over from another pick. Its field and its anchor are not used.
+    const live = ctx({ value: stay, activeField: 'end', anchor: sep(20) });
+
+    expect(evaluateSelection(stay, rules, live)).toBeNull();
+
+    expect(seen).toHaveLength(2);
+    expect(seen[0]?.activeField).toBe('start');
+    expect(seen[0]?.anchor).toBeNull();
+    expect(seen[1]?.activeField).toBe('end');
+    expect(seen[1]?.anchor).toBe(stay.range.start);
+    // The rest of the context is passed on as it is.
+    for (const context of seen) {
+      expect(context.mode).toBe('range');
+      expect(context.today).toBe(TODAY);
+      expect(context.value).toBe(stay);
+    }
+  });
+
+  it('reads a range stored the wrong way round by the order of its days', () => {
+    const { rules, seen } = recording();
+    expect(evaluateSelection(rangeValue(sep(9), sep(6)), rules, ctx())).toBeNull();
+    expect(seen.map((context) => context.activeField)).toEqual(['start', 'end']);
+    expect(seen.map((context) => iso(context.anchor))).toEqual([null, '2026-09-06']);
+
+    // The Sunday is the earlier day, so it is the start.
+    expect(evaluateSelection(rangeValue(sep(9), sep(6)), sundays, ctx())).toEqual(SUNDAY_CHECK_IN);
+  });
+
+  it('keeps the order of reasons: start, then end, then span', () => {
+    // 2026-09-13 is a Sunday as well, and it is a disabled date here.
+    const strict = resolve({
+      disabledDates: [sep(13)],
+      minNights: 3,
+      isDateUnavailable: noSundayCheckIn,
+    });
+    const reason = (start: number, end: number): DisabledReason | undefined =>
+      evaluateSelection(rangeValue(sep(start), sep(end)), strict, ctx())?.reason;
+
+    // On the start, a day rule comes before the host rule.
+    expect(reason(13, 18)).toBe('disabled-date');
+    // The host rule on the start comes before a day rule on the end.
+    expect(reason(6, 13)).toBe('custom');
+    // The end is asked before the span is measured.
+    expect(reason(11, 13)).toBe('disabled-date');
+    expect(reason(11, 12)).toBe('min-nights');
+    expect(reason(7, 12)).toBeUndefined();
+  });
+
+  it('asks about both ends of a week, month, quarter or year under the context it is given', () => {
+    for (const mode of ['week', 'month', 'quarter', 'year'] as const) {
+      const { rules, seen } = recording();
+      const unit = rangeValue(sep(6), sep(12));
+      const live = ctx({ mode, value: unit });
+      expect(evaluateSelection(unit, rules, live)).toBeNull();
+      expect(seen).toHaveLength(2);
+      expect(seen[0]).toBe(live);
+      expect(seen[1]).toBe(live);
+    }
   });
 });
 
@@ -702,6 +833,57 @@ describe('constraints: clampSelection', () => {
     };
     const clamped = clampSelection(value, constraints, context);
     expect(clamped?.times?.start?.hour).toBe(15);
+  });
+
+  it('asks the host rule about both ends under the context it is given', () => {
+    // 2026-09-06 is a Sunday. Asked under a context that names the start, it is refused.
+    const sundays = resolve({ isDateUnavailable: noSundayCheckIn });
+    expect(clampSelection(rangeValue(sep(4), sep(6)), sundays, ctx())).toBeNull();
+    const stay = rangeValue(sep(6), sep(9));
+    expect(clampSelection(stay, sundays, ctx({ activeField: 'end' }))).toBe(stay);
+  });
+});
+
+describe('constraints: clampSelectionByRole', () => {
+  // 2026-09-04 is a Friday, 2026-09-06 a Sunday and 2026-09-09 a Wednesday.
+  const sundays = resolve({ isDateUnavailable: noSundayCheckIn });
+
+  it('keeps a range that ends on a Sunday', () => {
+    const stay = rangeValue(sep(4), sep(6));
+    expect(clampSelectionByRole(stay, sundays, ctx())).toBe(stay);
+    expect(clampSelectionByRole(stay, sundays, ctx({ activeField: 'end' }))).toBe(stay);
+  });
+
+  it('refuses a range that starts on a Sunday', () => {
+    const stay = rangeValue(sep(6), sep(9));
+    expect(clampSelectionByRole(stay, sundays, ctx())).toBeNull();
+    expect(clampSelectionByRole(stay, sundays, ctx({ activeField: 'end' }))).toBeNull();
+  });
+
+  it('asks about a lone start as a start', () => {
+    // The context of a pending start names the end.
+    const pending = ctx({ activeField: 'end', anchor: sep(4) });
+    expect(clampSelectionByRole(rangeValue(sep(6), null), sundays, pending)).toBeNull();
+    const monday = rangeValue(sep(7), null);
+    expect(clampSelectionByRole(monday, sundays, pending)).toBe(monday);
+  });
+
+  it('asks about the end with the clamped start as its anchor', () => {
+    const { rules, seen } = recording({ minDate: sep(5) });
+    const clamped = clampSelectionByRole(rangeValue(sep(1), sep(9)), rules, ctx());
+    expect(iso(clamped?.range.start)).toBe('2026-09-05');
+    expect(seen.map((context) => context.activeField)).toEqual(['start', 'end']);
+    expect(seen.map((context) => iso(context.anchor))).toEqual([null, '2026-09-05']);
+  });
+
+  it('asks under the context it is given in the unit modes', () => {
+    const { rules, seen } = recording();
+    const live = ctx({ mode: 'week' });
+    const week = rangeValue(sep(6), sep(12));
+    expect(clampSelectionByRole(week, rules, live)).toBe(week);
+    expect(seen).toHaveLength(2);
+    expect(seen[0]).toBe(live);
+    expect(seen[1]).toBe(live);
   });
 });
 

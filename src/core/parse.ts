@@ -11,6 +11,7 @@
  * Everything here is pure and derives its "now" from `options.today`, so parsing
  * is deterministic and testable.
  */
+import { remember } from './bounded-cache';
 import { formatDate, resolveLocale } from './intl';
 import {
   addDays,
@@ -27,6 +28,7 @@ import {
   startOfWeek,
   startOfYear,
   toDate,
+  withoutPrototype,
 } from './plain-date';
 import type { DateRange, PlainDate } from './types';
 
@@ -160,6 +162,12 @@ const REFERENCE_DATE = toDate(plainDate(2026, 9, 4));
 /** Regions that write month-first; only consulted when `Intl` is unavailable. */
 const MONTH_FIRST_REGIONS = new Set(['US', 'PH', 'FM', 'MH', 'PW', 'AS', 'GU', 'MP', 'VI', 'UM']);
 
+/**
+ * Most locales each memo table in this file keeps at once. Every entry can be
+ * rebuilt from its locale, so a table that is full drops its oldest entry.
+ */
+export const MAX_LOCALE_ENTRIES = 128;
+
 const partsCache = new Map<string, FormatPart[]>();
 
 function fallbackOrder(locale: string): DatePart[] {
@@ -188,13 +196,16 @@ function localeFormatParts(locale: string): FormatPart[] {
   if (cached) return cached;
   let parts: FormatPart[] = [];
   try {
-    const formatter = new Intl.DateTimeFormat(locale, {
+    // No prototype, so `Intl` cannot pick up a polluted `Object.prototype.hour`
+    // or `dateStyle` and report a layout the locale does not use.
+    const options = withoutPrototype<Intl.DateTimeFormatOptions>({
       calendar: 'gregory',
       numberingSystem: 'latn',
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
     });
+    const formatter = new Intl.DateTimeFormat(locale, options);
     for (const part of formatter.formatToParts(REFERENCE_DATE)) {
       if (part.type === 'day' || part.type === 'month' || part.type === 'year') {
         parts.push({ type: part.type, value: part.value });
@@ -207,8 +218,7 @@ function localeFormatParts(locale: string): FormatPart[] {
   }
   const seen = new Set(parts.filter((p) => p.type !== 'literal').map((p) => p.type));
   if (seen.size !== 3) parts = fallbackParts(locale);
-  partsCache.set(locale, parts);
-  return parts;
+  return remember(partsCache, locale, parts, MAX_LOCALE_ENTRIES);
 }
 
 /** Locale-aware date-part order, e.g. `['month', 'day', 'year']` — used by masked inputs. */
@@ -352,8 +362,7 @@ function monthNames(locale: string): NameEntry[] {
       pushName(entries, safeFormat(date, loc, { calendar: 'gregory', month: 'short' }), month);
     }
   }
-  monthNameCache.set(locale, entries);
-  return entries;
+  return remember(monthNameCache, locale, entries, MAX_LOCALE_ENTRIES);
 }
 
 function weekdayNames(locale: string): NameEntry[] {
@@ -369,8 +378,7 @@ function weekdayNames(locale: string): NameEntry[] {
       pushName(entries, safeFormat(date, loc, { calendar: 'gregory', weekday: 'short' }), weekday);
     }
   }
-  weekdayNameCache.set(locale, entries);
-  return entries;
+  return remember(weekdayNameCache, locale, entries, MAX_LOCALE_ENTRIES);
 }
 
 function commonPrefixLength(a: string, b: string): number {
@@ -464,8 +472,7 @@ function multiPartMonthNames(locale: string): Map<string, number> {
     const key = compact(entry.raw);
     if (key && !index.has(key)) index.set(key, entry.value);
   }
-  compactNameCache.set(locale, index);
-  return index;
+  return remember(compactNameCache, locale, index, MAX_LOCALE_ENTRIES);
 }
 
 /**
@@ -485,7 +492,8 @@ function relativeKeywords(locale: string): Map<string, { unit: Unit; offset: num
   ];
   for (const loc of localeChain(locale)) {
     try {
-      const rtf = new Intl.RelativeTimeFormat(loc, { numeric: 'auto' });
+      const options = withoutPrototype<Intl.RelativeTimeFormatOptions>({ numeric: 'auto' });
+      const rtf = new Intl.RelativeTimeFormat(loc, options);
       for (const [intlUnit, unit] of units) {
         for (const offset of [-1, 0, 1]) {
           const text = fold(rtf.format(offset, intlUnit)).trim();
@@ -496,8 +504,7 @@ function relativeKeywords(locale: string): Map<string, { unit: Unit; offset: num
       /* Intl.RelativeTimeFormat unavailable — the English keywords still work. */
     }
   }
-  relativeCache.set(locale, map);
-  return map;
+  return remember(relativeCache, locale, map, MAX_LOCALE_ENTRIES);
 }
 
 /** Every format shape whose filler words a user might type or paste back. */
@@ -552,8 +559,7 @@ function connectorWords(locale: string): Set<string> {
       for (const [word, count] of counts) if (count >= 8) words.add(word);
     }
   }
-  connectorCache.set(locale, words);
-  return words;
+  return remember(connectorCache, locale, words, MAX_LOCALE_ENTRIES);
 }
 
 /** Drops memoized locale data. Only needed by tests that swap locales. */
