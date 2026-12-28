@@ -227,6 +227,52 @@ describe('DatePicker: Cancel and the time', () => {
     expect(part('hour').value).toBe('');
   });
 
+  // The ISO text of this host is the same with and without the time.
+  it('removes a time for a host whose value does not change with it', async () => {
+    const user = userEvent.setup();
+    const { onChange } = mount({
+      variant: 'modal',
+      time: SECONDS,
+      trigger: <button>Open</button>,
+      closeOnComplete: false,
+      value: '2026-09-09',
+    });
+    await user.click(screen.getByRole('button', { name: 'Open' }));
+    await user.selectOptions(part('hour'), '14');
+    expect(part('hour').value).toBe('14');
+    await cancel(user);
+    expect(last(onChange)).toEqual({ start: null, end: null });
+    await user.click(screen.getByRole('button', { name: 'Open' }));
+    expect(part('hour').value).toBe('');
+  });
+
+  it('puts back a value the host passes in the update that opens the panel', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn<OnChange>();
+    const loaded: SelectionValue = {
+      dates: [plainDate(2026, 9, 9)],
+      range: { start: null, end: null },
+      times: { start: plainTime(8, 5, 3), end: null },
+    };
+    const picker = (open: boolean, value: SelectionValue | null): ReactElement => (
+      <DatePicker
+        variant="modal"
+        today={TODAY}
+        locale="en-US"
+        time={SECONDS}
+        open={open}
+        value={value}
+        onChange={onChange}
+      />
+    );
+    const { rerender } = render(picker(false, null));
+    rerender(picker(true, loaded));
+    await user.click(day(10));
+    await cancel(user);
+    expect(onChange.mock.calls.at(-1)?.[0].dates).toEqual(loaded.dates);
+    expect(last(onChange)).toEqual(loaded.times);
+  });
+
   it('adds no times to a picker that has no time row', async () => {
     const user = userEvent.setup();
     const { onChange } = mount({ variant: 'modal', trigger: <button>Open</button> });

@@ -18,6 +18,8 @@ import type { DatePickerInstance } from '../../src/vanilla/mount';
 const TODAY: PlainDate = plainDate(2026, 9, 4);
 const BASE: VanillaOptions = { today: TODAY, locale: 'en-US' };
 
+type OnChange = (value: SelectionValue) => void;
+
 const mounted: { instance: DatePickerInstance; host: HTMLElement }[] = [];
 
 function mount(options: VanillaOptions = {}): { instance: DatePickerInstance; host: HTMLElement } {
@@ -111,6 +113,18 @@ describe('time row: seconds', () => {
     expect(seconds(host).value).toBe('00');
     choose(seconds(host), '42');
     expect(start(instance)).toEqual(plainTime(9, 30, 42));
+  });
+
+  // `Intl.DisplayNames` is missing in older browsers, and some know no `dateTimeField`.
+  it('names the field in English when the browser has no word for it', () => {
+    const original = Intl.DisplayNames;
+    try {
+      Reflect.set(Intl, 'DisplayNames', undefined);
+      const { host } = mount({ mode: 'range', time, locale: 'de-DE' });
+      expect(seconds(host)).toHaveAttribute('aria-label', 'Check-in second');
+    } finally {
+      Reflect.set(Intl, 'DisplayNames', original);
+    }
   });
 
   it('starts at midnight when the second is chosen first', () => {
@@ -229,7 +243,7 @@ describe('time row: a time the step leaves out', () => {
 
   it.each([
     ['NaN', { hour: Number.NaN, minute: 0, second: 0 }],
-    ['a missing minute', { hour: 9 }],
+    ['a missing hour', { minute: 9 }],
     ['an hour past the day', { hour: 99, minute: 0, second: 0 }],
   ])('draws no option for a host time with %s', (_name, time) => {
     const { instance, host } = mount({ time: { enabled: true, withSeconds: true } });
@@ -256,6 +270,14 @@ describe('time row: the clock', () => {
     expect(textOf(list(other.host), '14:30')).toBe('14:30');
   });
 
+  it('draws the whole list again for a new time formatter', () => {
+    const { instance, host } = mount({ time: { enabled: true } });
+    instance.update({ formatters: { time: ({ hour, minute }) => `${hour}h${minute}` } });
+    instance.engine.setTime('start', plainTime(10, 10));
+    expect(textOf(list(host), '10:00')).toBe('10h0');
+    expect(textOf(list(host), '10:10')).toBe('10h10');
+  });
+
   it('changes with the locale', () => {
     const { instance, host } = mount({ time: { enabled: true } });
     instance.update({ locale: 'de-DE' });
@@ -263,8 +285,89 @@ describe('time row: the clock', () => {
   });
 });
 
+describe('time row: the fields of each mode', () => {
+  const names = (host: HTMLElement): (string | null)[] =>
+    Array.from(host.querySelectorAll<HTMLElement>('.dpng-time__field'))
+      .filter((field) => field.style.display !== 'none')
+      .map((field) => field.firstChild?.textContent ?? null);
+
+  it('has one field named after the date in single and multiple mode', () => {
+    const { host } = mount({ time: { enabled: true } });
+    expect(names(host)).toEqual(['Date']);
+    const defaultValue = [plainDate(2026, 9, 10), plainDate(2026, 9, 12)];
+    const other = mount({ mode: 'multiple', defaultValue, time: { enabled: true } });
+    expect(names(other.host)).toEqual(['Date']);
+  });
+
+  it('has a field for each end in the other modes', () => {
+    for (const mode of ['range', 'week'] as const) {
+      const { host } = mount({ mode, time: { enabled: true } });
+      expect(names(host)).toEqual(['Check-in', 'Check-out']);
+    }
+  });
+});
+
 describe('time row: default times and Cancel', () => {
   const time = { enabled: true, defaultStartTime: plainTime(10, 10) };
+
+  function attach(
+    options: VanillaOptions,
+    text = '',
+  ): { instance: DatePickerInstance; onChange: ReturnType<typeof vi.fn<OnChange>> } {
+    const onChange = vi.fn<OnChange>();
+    const input = document.createElement('input');
+    input.value = text;
+    document.body.appendChild(input);
+    const base = { ...BASE, showFooter: true, closeOnComplete: false, onChange };
+    const instance = attachDatePicker(input, { ...base, ...options });
+    mounted.push({ instance, host: input });
+    return { instance, onChange };
+  }
+
+  const cancel = (instance: DatePickerInstance): void =>
+    find(instance.element, '[data-action="cancel"]').click();
+
+  // Text the server put in the field is the first state of the picker. Nobody picked it.
+  it('gives no default to a date that was already in the input', () => {
+    const { instance, onChange } = attach({ time }, '09/25/2026');
+    expect(instance.engine.getSnapshot().value.dates).toEqual([plainDate(2026, 9, 25)]);
+    expect(start(instance) ?? null).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+    instance.open();
+    expect(list(instance.element).value).toBe('');
+    clickDay(instance.element, '2026-09-26');
+    expect(start(instance)).toEqual(plainTime(10, 10));
+  });
+
+  it('puts back the time the panel opened with', () => {
+    const { instance, onChange } = attach({
+      time: { ...time, withSeconds: true },
+      defaultValue: {
+        dates: [plainDate(2026, 9, 9)],
+        range: { start: null, end: null },
+        times: { start: plainTime(8, 5, 3), end: null },
+      },
+    });
+    instance.open();
+    choose(list(instance.element), '12:00');
+    expect(start(instance)).toEqual(plainTime(12, 0, 3));
+    cancel(instance);
+    expect(start(instance)).toEqual(plainTime(8, 5, 3));
+    expect(onChange.mock.calls.at(-1)?.[0].times?.start).toEqual(plainTime(8, 5, 3));
+  });
+
+  // `showTime` draws the row without `time.enabled`, and the ISO text of this host does
+  // not change with the time.
+  it('removes a time for a host whose value does not change with it', () => {
+    const { instance, onChange } = attach({ showTime: true, value: '2026-09-09' });
+    instance.open();
+    choose(list(instance.element), '14:00');
+    expect(list(instance.element).value).toBe('14:00');
+    cancel(instance);
+    expect(onChange.mock.calls.at(-1)?.[0].times).toEqual({ start: null, end: null });
+    instance.open();
+    expect(list(instance.element).value).toBe('');
+  });
 
   it('shows the default as soon as a date is picked', () => {
     const { instance, host } = mount({ time });
@@ -275,17 +378,11 @@ describe('time row: default times and Cancel', () => {
   });
 
   it('drops the time that came with the date on Cancel', () => {
-    const onChange = vi.fn<(value: SelectionValue) => void>();
-    const input = document.createElement('input');
-    document.body.appendChild(input);
-    const options = { ...BASE, time, showFooter: true, closeOnComplete: false, onChange };
-    const instance = attachDatePicker(input, options);
-    mounted.push({ instance, host: input });
-
+    const { instance, onChange } = attach({ time });
     instance.open();
     clickDay(instance.element, '2026-09-10');
     expect(start(instance)).toEqual(plainTime(10, 10));
-    find(instance.element, '[data-action="cancel"]').click();
+    cancel(instance);
 
     expect(onChange.mock.calls.at(-1)?.[0].dates).toEqual([]);
     expect(start(instance)).toBeNull();

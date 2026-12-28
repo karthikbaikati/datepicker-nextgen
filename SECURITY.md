@@ -36,7 +36,7 @@ below; nothing else is logged.
 Every consumer-supplied string reaches the DOM as text, never as markup:
 
 - The vanilla renderer (`src/vanilla/renderer.ts`) writes text only through `textContent`
-  (17 uses) and `createTextNode` (5 uses). There are no HTML-parsing sinks anywhere in `src/`.
+  (19 uses) and `createTextNode` (4 uses). There are no HTML-parsing sinks anywhere in `src/`.
 - The React binding renders the same strings as JSX children, which React escapes.
 - `dayMeta.tooltip`, `dots[].label` and the weekday `long` name become a `title` attribute
   (`setAttribute('title', …)` / the `title` property in the vanilla renderer, the `title` prop
@@ -124,8 +124,7 @@ selection or date passed to `onChange`, `onComplete`, `onPresetApply`, `onFocusC
 one of them throws a `TypeError` in strict mode and does nothing otherwise, and a throw inside a
 callback is reported like any other. An object the host passes in is never frozen. `toPlainDate`
 builds a new date from it, `copyTimes` in `src/core/selection.ts` and `readTimes` in
-`src/core/presets.ts` build a new `times` pair, and `sealTime` copies a time that is not already
-frozen. The snapshot object, its `months` and day cells, the `meta` argument of `onChange` and the
+`src/core/presets.ts` build a new `times` pair, and `sealTime` copies each time. The snapshot object, its `months` and day cells, the `meta` argument of `onChange` and the
 result of `getOptions()` are not frozen. Neither is the date of a day cell, which is the date that
 `dayMeta`, `isDateUnavailable`, a `disabledDates` or `enabledDates` predicate and the `day` and
 `ariaDay` formatters receive for a rendered day. `tests/security-engine.test.ts` covers the frozen

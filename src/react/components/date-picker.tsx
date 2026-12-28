@@ -260,25 +260,23 @@ export const DatePicker = forwardRef<HTMLDivElement, DatePickerProps>(function D
 
   /* ------------------------ apply / cancel bookkeeping --------------------- */
 
-  const latestValueRef = useRef<SelectionValue>(snapshot.value);
-  latestValueRef.current = snapshot.value;
+  const { actions, engine } = picker;
   const valueAtOpenRef = useRef<SelectionValue | null>(null);
 
   useEffect(() => {
     // Captured after the opening render but before any interaction, so this is
-    // the value Cancel has to restore.
-    if (isOpen) valueAtOpenRef.current = latestValueRef.current;
-  }, [isOpen]);
+    // the value Cancel has to restore. It is read from the engine, because a host
+    // can open the panel and pass a new value in one update.
+    if (isOpen) valueAtOpenRef.current = engine.getSnapshot().value;
+  }, [isOpen, engine]);
 
-  const timeOptions = own.time;
   const handleCancel = useCallback(() => {
     const restore = valueAtOpenRef.current;
     if (restore) {
-      const value = valueToRestore(restore, latestValueRef.current, timeOptions);
-      picker.actions.setValue(value, 'controlled');
+      actions.setValue(valueToRestore(restore, engine.getSnapshot().value), 'controlled');
     }
     setOpen(false);
-  }, [picker.actions, setOpen, timeOptions]);
+  }, [actions, engine, setOpen]);
 
   const handleApply = useCallback(() => setOpen(false), [setOpen]);
 

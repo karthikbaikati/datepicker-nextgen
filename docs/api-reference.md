@@ -107,8 +107,14 @@ step of 30, is listed as well for as long as it is the chosen time.
 the pointer, the keyboard, typed text or a preset, and only to an end that has a date and no time.
 A time chosen earlier is kept. `single` and `multiple` mode use only `defaultStartTime`. The other
 modes use both. A default outside `minTime` and `maxTime` is moved to the nearest bound, and one
-that is not a time of day is ignored. A value that comes from `value`, `defaultValue` or `setValue`
-gets no default.
+that is not a time of day is ignored. Taking a date out of the selection adds no time.
+
+A value from `value`, `defaultValue` or `setValue` gets no default. When it carries no `times`, the
+picker keeps the times it already has. An empty value drops them, as `clear()` does, and a value with
+`times: { start: null, end: null }` removes them. A host that controls the value can therefore store
+the dates alone. The picker keeps the time, and a default shows once the host passes the picked date
+back. When the controlled value carries `times`, the host decides about them as it does about the
+dates.
 
 With `withSeconds` the time row lists the seconds from 00 to 59. Without it a time chosen in the row
 is a whole minute. In React the name of the field comes from the `secondLabel` prop of `TimePicker`,

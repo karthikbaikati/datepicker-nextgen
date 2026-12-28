@@ -88,13 +88,7 @@ export function isSelectionComplete(
  */
 export function selectionEquals(a: SelectionValue, b: SelectionValue): boolean {
   if (a === b) return true;
-  if (a.dates.length !== b.dates.length) return false;
-  for (let i = 0; i < a.dates.length; i += 1) {
-    const left = a.dates[i];
-    const right = b.dates[i];
-    if (!left || !right || compareDates(left, right) !== 0) return false;
-  }
-  if (!sameDate(a.range.start, b.range.start) || !sameDate(a.range.end, b.range.end)) return false;
+  if (!sameDates(a, b)) return false;
   // Only times a value carries itself take part, never ones a polluted prototype supplies.
   const aTimes = readField(a, 'times') as SelectionValue['times'];
   const bTimes = readField(b, 'times') as SelectionValue['times'];
@@ -102,6 +96,17 @@ export function selectionEquals(a: SelectionValue, b: SelectionValue): boolean {
     return sameTime(aTimes.start, bTimes.start) && sameTime(aTimes.end, bTimes.end);
   }
   return true;
+}
+
+/** Whether two values name the same dates, whatever their times are. */
+export function sameDates(a: SelectionValue, b: SelectionValue): boolean {
+  if (a.dates.length !== b.dates.length) return false;
+  for (let i = 0; i < a.dates.length; i += 1) {
+    const left = a.dates[i];
+    const right = b.dates[i];
+    if (!left || !right || compareDates(left, right) !== 0) return false;
+  }
+  return sameDate(a.range.start, b.range.start) && sameDate(a.range.end, b.range.end);
 }
 
 function sameDate(a: PlainDate | null, b: PlainDate | null): boolean {

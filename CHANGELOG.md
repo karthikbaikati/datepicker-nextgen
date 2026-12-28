@@ -29,13 +29,23 @@ update.
   gets no default.
 - `time.withSeconds` adds a seconds field to the time row, in React and in the vanilla binding.
 - `Cancel` puts back the times the panel opened with. Before, a time chosen after the panel opened
-  stayed when the opening value had none.
-- A preset keeps a time that was chosen before it. Before, the value it stored and reported had no
-  time.
+  stayed when the opening value had none. In React `Cancel` also puts back the right value when the
+  host opens the panel and passes a new `value` in the same update.
+- A preset keeps a time that was chosen before it, for each end it brings no time for. Before, the
+  value it stored and reported had no time.
+- A controlled picker whose host stores only the dates shows a time as soon as it is chosen. Before,
+  the time row could stay as it was until the host passed another date.
+- An empty value from the host drops the times, as `clear()` does. Before, the time row kept the time
+  of the selection that was emptied.
+- A time that leaves out the minute or the second is stored with 0 in its place.
 - The vanilla time list follows the locale when `time.use12Hours` is not set, as the option
   documents. Before, it always showed a 12-hour clock.
 - The vanilla time list shows a chosen time that `minuteStep` leaves out, such as 10:10 with a step
   of 30. Before, the list looked as if no time was chosen.
+- The vanilla time list is drawn again when `formatters.time` changes.
+- The vanilla time row has one field in `single` and `multiple` mode, named by `labels.singleLabel`,
+  as in React. Before, the field was named by `labels.startLabel`, which is `"Check-in"`, and
+  `multiple` mode showed a second field with two or more dates.
 
 ## [1.0.2] - 2026-12-28
 

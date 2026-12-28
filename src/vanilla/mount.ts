@@ -17,7 +17,7 @@ import {
   plainTime,
   toISODate,
 } from '../core/plain-date';
-import { selectionEquals } from '../core/selection';
+import { selectionEquals, withTimes } from '../core/selection';
 import { ownTimes, timeOption, valueToRestore } from '../core/time';
 import type {
   ActiveField,
@@ -457,7 +457,7 @@ function createInstance(
     const { anchor, value } = engine.getSnapshot();
     const pending = anchor !== null && !isSameDay(anchor, openStart);
     if (reportedChanges !== changesOnOpen || pending || !selectionEquals(valueOnOpen, value)) {
-      engine.setValue(valueToRestore(valueOnOpen, value, options.time));
+      engine.setValue(valueToRestore(valueOnOpen, value));
       return;
     }
     // The panel still opens on the days, the field and the selected date the next time.
@@ -773,13 +773,15 @@ function createInstance(
        writes its own text. */
     const adopt = options.value === undefined && input.value !== '' && engine.getSnapshot().isEmpty;
     if (adopt) {
+      const times = ownTimes(engine.getSnapshot().value);
       adopting = true;
       try {
         if (engine.parseInput(input.value)) {
           // The end of a range was picked last, so the focus and the view are on it.
           // They go where a `defaultValue` would have put them.
+          // Nobody picked the date, so it gets no default time either.
           const { value } = engine.getSnapshot();
-          engine.setValue(value);
+          engine.setValue(valueToRestore(withTimes(value, times), value));
           const month = options.defaultMonth ?? value.range.start ?? value.dates[0];
           if (month) engine.goToMonth(month);
         } else {

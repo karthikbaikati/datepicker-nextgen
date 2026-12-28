@@ -73,6 +73,7 @@ import {
   isSelectionComplete,
   isSelectionEmpty,
   normalizeValueInput,
+  sameDates,
   selectionDuration,
   unitRangeFor,
   withTimes,
@@ -194,7 +195,13 @@ interface EngineState {
   view: CalendarView;
   activeField: ActiveField;
   anchor: PlainDate | null;
-  times: { start: PlainTime | null; end: PlainTime | null } | null;
+  /**
+   * The value a controlled host was told about and has not passed back yet. A host that
+   * stores only the dates passes them back without the times.
+   */
+  reported: SelectionValue | null;
+  /** Whether the controlled value of the host carries times. If not, the picker keeps them. */
+  hostKeepsTimes: boolean;
   announcement: string;
 }
 
@@ -323,12 +330,17 @@ function readDate(input: DateInput): PlainDate | null {
 }
 
 /**
- * A frozen copy of a host time. The host object itself is neither stored nor
- * frozen, so the host stays free to reuse or change it.
+ * A frozen copy of a time. A host object is neither stored nor frozen, so the host stays
+ * free to reuse or change it. A host without types may leave out the minute and the
+ * second, which then count as 0.
  */
 function sealTime(time: PlainTime | null): PlainTime | null {
-  if (!time || Object.isFrozen(time)) return time;
-  return Object.freeze({ hour: time.hour, minute: time.minute, second: time.second });
+  if (!time) return null;
+  return Object.freeze({
+    hour: time.hour,
+    minute: time.minute ?? 0,
+    second: time.second ?? 0,
+  });
 }
 
 /**
@@ -383,6 +395,11 @@ function normalizeBounded(input: ValueInput, mode: SelectionMode): SelectionValu
   return sealValue(bounded === value ? value : normalizeValueInput(bounded, mode));
 }
 
+/** `value` with `times`, unless it carries times of its own. */
+function withHeldTimes(value: SelectionValue, times: SelectionValue['times']): SelectionValue {
+  return times && !ownTimes(value) ? sealValue(withTimes(value, times)) : value;
+}
+
 function resolveFirstDayOfWeek(option: EngineOptions['firstDayOfWeek'], locale: string): number {
   if (option === undefined || option === 'locale') return localeFirstDayOfWeek(locale);
   const day = Math.trunc(Number(option));
@@ -432,7 +449,8 @@ export class DatePickerEngine implements DatePickerEngineApi {
       view: 'day',
       activeField: pending ? 'end' : 'start',
       anchor: pending ? value.range.start : null,
-      times: ownTimes(value) ?? null,
+      reported: null,
+      hostKeepsTimes: settings.controlledValue && ownTimes(value) !== undefined,
       announcement: '',
     };
     this.state.previewRange = this.buildPreview();
@@ -605,7 +623,7 @@ export class DatePickerEngine implements DatePickerEngineApi {
     const valueChanged = previousOptions.value !== this.options.value;
 
     if (s.controlledValue && (valueChanged || modeChanged)) {
-      this.state.value = this.normalizeIncoming(this.options.value ?? null);
+      this.takeHostValue();
       this.syncPending();
     } else if (modeChanged) {
       this.state.value = normalizeBounded(this.state.value, s.mode);
@@ -695,8 +713,7 @@ export class DatePickerEngine implements DatePickerEngineApi {
     if (isSelectionEmpty(this.state.value) && this.state.anchor === null) return;
 
     const next = sealValue(emptySelection());
-    if (!s.controlledValue) this.state.value = next;
-    this.state.times = null;
+    this.store(next);
     this.state.anchor = null;
     this.state.activeField = 'start';
     this.state.hoveredDate = null;
@@ -844,17 +861,14 @@ export class DatePickerEngine implements DatePickerEngineApi {
     if (this.destroyed) return;
     const s = this.settings;
     const bounded = time ? boundTime(time, this.options.time) : null;
-    const current = ownTimes(this.state.value) ?? this.state.times ?? { start: null, end: null };
+    const current = ownTimes(this.state.value) ?? { start: null, end: null };
     const times =
       field === 'end'
         ? { start: current.start, end: bounded }
         : { start: bounded, end: current.end };
 
-    // Sealing swaps the host's time object for a frozen copy, so the stored pair
-    // is read back from the sealed value instead of kept from the local above.
     const next = sealValue(withTimes(this.state.value, times));
-    this.state.times = next.times ?? null;
-    if (!s.controlledValue) this.state.value = next;
+    this.store(next);
     this.markDirty();
     this.notify();
 
@@ -1233,15 +1247,17 @@ export class DatePickerEngine implements DatePickerEngineApi {
     }
 
     // A click on the date that is already selected changes nothing, so it adds no time.
-    const value = sealValue(result.changed ? this.withPickedTimes(result.value) : result.value);
+    // Neither does a click that takes a date out, because it picks none.
+    const value = result.changed
+      ? sealValue(this.withPickedTimes(result.value, result.reason !== 'deselect'))
+      : result.value;
 
     // Selection always happens in the day grid, so a pick lands the user back on it.
     this.state.view = 'day';
     this.state.activeField = result.activeField;
     this.state.anchor = result.anchor;
     this.state.focusedDate = date;
-    this.state.times = ownTimes(value) ?? this.state.times;
-    if (!s.controlledValue) this.state.value = value;
+    if (result.changed) this.store(value);
     this.ensureVisible(date);
     this.state.previewRange = this.buildPreview();
     this.state.announcement = this.describe(value);
@@ -1266,8 +1282,7 @@ export class DatePickerEngine implements DatePickerEngineApi {
     const next = sealValue(input);
     const pending = isRangeMode(s.mode) && !!next.range.start && !next.range.end;
 
-    if (!s.controlledValue) this.state.value = next;
-    this.state.times = ownTimes(next) ?? this.state.times;
+    this.store(next);
     this.state.view = 'day';
     this.state.anchor = pending ? next.range.start : null;
     this.state.activeField = pending ? 'end' : 'start';
@@ -1295,18 +1310,53 @@ export class DatePickerEngine implements DatePickerEngineApi {
   }
 
   /**
-   * The times a picked value leaves with: its own, or the ones chosen before. When the
-   * time selection is on, an end that has a date and still has no time then gets the
-   * default for that end.
+   * Stores a value the picker produced. A controlled host has to pass it back first. A
+   * host that stores only the dates has nothing to pass back when just a time changed,
+   * so the picker stores that change itself.
    */
-  private withPickedTimes(value: SelectionValue): SelectionValue {
+  private store(next: SelectionValue): void {
+    const st = this.state;
+    const wait = this.settings.controlledValue && (st.hostKeepsTimes || !sameDates(next, st.value));
+    st.reported = wait ? next : null;
+    if (!wait) st.value = next;
+  }
+
+  /** Stores the controlled value of the host, with the times of the picker if it has none. */
+  private takeHostValue(): void {
+    const st = this.state;
+    const next = normalizeBounded(this.options.value ?? null, this.settings.mode);
+    st.hostKeepsTimes = ownTimes(next) !== undefined;
+    // The host took what it was told about, so the times reported with it come along. That
+    // includes a default time, which a host that refused the pick must not get.
+    const accepted = st.reported !== null && sameDates(next, st.reported) ? st.reported : null;
+    if (accepted) st.reported = null;
+    st.value = accepted
+      ? withHeldTimes(next, ownTimes(accepted))
+      : withHeldTimes(next, this.heldTimes(next));
+  }
+
+  /**
+   * The times that stay with a host value that carries none. A host that empties the
+   * selection drops them, as `clear` does.
+   */
+  private heldTimes(next: SelectionValue): SelectionValue['times'] {
+    const { value } = this.state;
+    return isSelectionEmpty(next) && !isSelectionEmpty(value) ? undefined : ownTimes(value);
+  }
+
+  /**
+   * The times a picked value leaves with: its own, or the ones chosen before. With
+   * `defaults`, and with the time selection on, an end that has a date and still has no
+   * time gets the default for that end.
+   */
+  private withPickedTimes(value: SelectionValue, defaults = true): SelectionValue {
     const own = ownTimes(value);
-    const times = own ?? this.state.times;
-    let start = times?.start ?? null;
-    let end = times?.end ?? null;
+    const held = ownTimes(this.state.value);
+    let start = own?.start ?? held?.start ?? null;
+    let end = own?.end ?? held?.end ?? null;
 
     const options = this.options.time;
-    if (timeOption(options, 'enabled') === true) {
+    if (defaults && timeOption(options, 'enabled') === true) {
       const rangeLike = isRangeMode(this.settings.mode);
       const hasStart = rangeLike ? value.range.start !== null : value.dates.length > 0;
       const hasEnd = rangeLike && value.range.end !== null;
@@ -1320,9 +1370,7 @@ export class DatePickerEngine implements DatePickerEngineApi {
 
   private normalizeIncoming(input: ValueInput): SelectionValue {
     const next = normalizeBounded(input, this.settings.mode);
-    return !ownTimes(next) && this.state.times
-      ? sealValue(withTimes(next, this.state.times))
-      : next;
+    return withHeldTimes(next, this.heldTimes(next));
   }
 
   /** Re-derive the half-picked range state after a value arrives from outside. */

@@ -411,6 +411,18 @@ describe('a page whose Object.prototype is already polluted', () => {
     expect(host.querySelector('[data-part="second"]')).toBeNull();
   });
 
+  it('names the seconds field without the prototype', () => {
+    const options: VanillaOptions = { locale: 'de-DE', time: { enabled: true, withSeconds: true } };
+    const name = (host: HTMLElement): string | null | undefined =>
+      host.querySelector('[data-part="second"]')?.getAttribute('aria-label');
+
+    const clean = name(mountInline(options).host);
+    const polluted = withPollution({ style: 'narrow' }, () => name(mountInline(options).host));
+
+    expect(clean).toMatch(/Sekunde$/);
+    expect(polluted).toBe(clean);
+  });
+
   it('does not hand back inherited values from the element property getters', () => {
     const node = document.createElement('nextgen-date-picker') as DatePickerElement;
     const pollution = { defaultValue: '2000-01-01', disabledDates: ['2000-01-01'] };

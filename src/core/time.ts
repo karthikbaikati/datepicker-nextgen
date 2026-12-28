@@ -63,16 +63,11 @@ export function defaultTime(
 }
 
 /**
- * The value Cancel hands to `setValue`. `setValue` keeps the current times when the
- * value it gets carries none. A value from before any time was chosen therefore has to
- * say that it has no times, or Cancel would keep the ones chosen since.
+ * The value to hand to `setValue` so that the picker goes back to `value`. `setValue`
+ * keeps the times of `current` when the value it gets carries none. A value from before
+ * any time was chosen therefore has to say that it has no times.
  */
-export function valueToRestore(
-  value: SelectionValue,
-  current: SelectionValue,
-  options: TimeOptions | null | undefined,
-): SelectionValue {
-  if (ownTimes(value)) return value;
-  const hasTimes = timeOption(options, 'enabled') === true || ownTimes(current) !== undefined;
-  return hasTimes ? withTimes(value, { start: null, end: null }) : value;
+export function valueToRestore(value: SelectionValue, current: SelectionValue): SelectionValue {
+  if (ownTimes(value) || !ownTimes(current)) return value;
+  return withTimes(value, { start: null, end: null });
 }

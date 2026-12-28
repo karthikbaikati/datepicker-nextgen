@@ -595,6 +595,7 @@ export function createRenderer(doc: Document, config: RenderConfig = {}): DatePi
   let monthOptionsSignature = '';
   let yearOptionsSignature = '';
   let timeOptionsSignature = '';
+  let timeFormatter: Formatters['time'] | null = null;
   let secondsNamedFor: string | null = null;
   let secondsLabel = '';
   let destroyed = false;
@@ -1378,13 +1379,16 @@ export function createRenderer(doc: Document, config: RenderConfig = {}): DatePi
     const formatters = cfg.formatters ?? defaultFormatters;
     const step = minuteStep(timeOption(options, 'minuteStep') ?? 30);
     const hourCycle = timeOption(options, 'use12Hours') ?? 'locale';
+    // Asking the locale builds a formatter. It is asked once, and only for a new option.
+    let use12: boolean | undefined = hourCycle === 'locale' ? undefined : hourCycle;
     const label = (value: PlainTime): string => {
-      const use12 = hourCycle === 'locale' ? localeUses12Hour(snapshot.locale) : hourCycle;
+      use12 ??= localeUses12Hour(snapshot.locale);
       return formatters.time(value, snapshot.locale, use12);
     };
     const signature = `${step} ${String(hourCycle)} ${snapshot.locale}`;
-    if (signature !== timeOptionsSignature) {
+    if (signature !== timeOptionsSignature || formatters.time !== timeFormatter) {
       timeOptionsSignature = signature;
+      timeFormatter = formatters.time;
       for (const entry of timeFields) {
         entry.select.textContent = '';
         entry.extra = null;
@@ -1400,11 +1404,14 @@ export function createRenderer(doc: Document, config: RenderConfig = {}): DatePi
 
     const times = ownTimes(snapshot.value);
     const withSeconds = timeOption(options, 'withSeconds') === true;
+    // Only a range has two ends. One date, or a list of dates, has one time.
+    const isRange = snapshot.mode !== 'single' && snapshot.mode !== 'multiple';
+    const { startLabel, endLabel, singleLabel } = snapshot.labels;
     for (const entry of timeFields) {
       const isStart = entry.field === 'start';
       const value = times?.[entry.field] ?? null;
-      setText(entry.text, isStart ? snapshot.labels.startLabel : snapshot.labels.endLabel);
-      show(entry.node, isStart || snapshot.endLabel !== '');
+      setText(entry.text, isStart ? (isRange ? startLabel : singleLabel) : endLabel);
+      show(entry.node, isStart || (isRange && snapshot.endLabel !== ''));
       showTimeInList(entry, value, label);
       renderSeconds(entry, value, snapshot, withSeconds);
     }
