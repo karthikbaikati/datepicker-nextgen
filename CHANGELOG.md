@@ -14,11 +14,16 @@ No change to the published code. These entries cover how the package is built an
 
 ### Security
 
-- Releases are published through npm trusted publishing. The project no longer stores an npm
-  token.
-- The release workflow publishes only a tag that matches the version in `package.json` and points
-  at a commit on `main`. The job that publishes runs no project code and installs no dependencies.
+- Releases are published through npm trusted publishing. No workflow uses an npm token.
+- The release workflow refuses a tag that does not match the version in `package.json` or that
+  points at a commit outside `main`. The job that publishes runs no project code and installs no
+  dependencies.
 - CI and release builds install dependencies with install scripts turned off.
+- The demo deploys only after a release run that a tag push started in this repository, and only
+  for a commit that carries a version tag.
+- CodeQL scans the workflow files as well as the source.
+- `scripts/check.mjs` runs the installed TypeScript compiler directly and no longer goes through
+  `npx`.
 
 ### Changed
 

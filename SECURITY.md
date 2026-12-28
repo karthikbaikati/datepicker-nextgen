@@ -6,10 +6,8 @@ Report security issues privately through GitHub's
 [private vulnerability reporting](https://github.com/karthikbaikati/datepicker-nextgen/security/advisories/new)
 rather than the public issue tracker. You will get a first response within 72 hours.
 
-That advisory link only accepts reports while private vulnerability reporting is switched on for
-the repository (Settings → Advanced Security → Private vulnerability reporting). GitHub leaves it
-off by default; if the link shows a 404 or refuses the form, the setting has not been enabled and
-no report can be filed through it until it is.
+If that form is unavailable, email **karthik.baikati@gmail.com** with the subject
+`datepicker-nextgen security`. Please do not describe a vulnerability in a public issue.
 
 ## Supported versions
 
@@ -199,16 +197,22 @@ untrusted source should cap them first.
   or in a release build.
 - Releases are published from `.github/workflows/release.yml` through npm trusted publishing. npm
   exchanges the workflow's OIDC identity for a short-lived credential that can publish this one
-  package. The project stores no npm token, so there is no long-lived publishing secret to leak.
-  Every version on npm carries a signed provenance attestation linking it to the tag and workflow
-  run that built it.
-- The release workflow publishes only a tag that matches the version in `package.json` and points
-  at a commit on `main`. The job that holds publishing rights checks out no code and installs no
-  dependencies. It publishes the tarball packed by a separate job that has no publishing rights,
-  and neither job restores a dependency cache.
+  package. No workflow uses an npm token, so a release has no long-lived publishing secret to leak.
+  Every version published this way carries a signed provenance attestation linking it to the tag
+  and workflow run that built it. The publish fails if the attestation cannot be made.
+- The release workflow refuses a tag that does not match the version in `package.json` or that
+  points at a commit outside `main`. This check catches tagging mistakes. It is not an access
+  control, because GitHub runs the copy of the workflow that is stored in the pushed commit, and
+  npm checks only that a publish comes from a file named `release.yml` in this repository. Anyone
+  who can push to this repository can publish.
+- The job that holds publishing rights checks out no code and installs no dependencies. It
+  publishes the tarball packed by a separate job that has no publishing rights, and neither job
+  restores a dependency cache.
 - Every workflow declares least-privilege `permissions` (`contents: read` at the top level,
-  elevated per job) and pins every action to a full commit SHA. Checkouts do not leave the job
-  token in the git configuration of the working tree (`persist-credentials: false`).
+  elevated per job) and pins every action it calls to a full commit SHA. An action that calls
+  another action is updated only to a release that pins that inner action to a commit SHA as well.
+  Checkouts do not leave the job token in the git configuration of the working tree
+  (`persist-credentials: false`).
 - `.github/workflows/ci.yml` runs an `audit` job on every push and pull request:
   `npm audit --omit=dev --audit-level=high` for the production tree and
   `npm audit --audit-level=critical` for the whole tree. The package has no runtime dependencies,
@@ -217,7 +221,7 @@ untrusted source should cap them first.
   advisory against it is fixed by updating the tool, and a critical one fails CI until that
   update lands.
 - `.github/workflows/codeql.yml` runs CodeQL with the `security-extended` query suite on every
-  push to `main`, every pull request and weekly.
+  push to `main`, every pull request and weekly. It scans the source and the workflow files.
 - `.github/dependabot.yml` opens weekly update PRs for npm packages and GitHub Actions, and the
   same PRs update the SHA pins. A release must be seven days old before it is proposed, which
   keeps most compromised releases out of the tree because they are usually removed within days.
@@ -227,8 +231,10 @@ untrusted source should cap them first.
 ## The demo site
 
 The demo at <https://karthikbaikati.github.io/datepicker-nextgen/> is a static Vite build
-(`demo/`) deployed by `.github/workflows/pages.yml` after each release workflow completes (or
-by manual dispatch), after the same lint, typecheck and test gates as CI.
+(`demo/`) deployed by `.github/workflows/pages.yml`. That workflow deploys after each successful
+release run started by a tag push, or when it is itself run by hand. A manual run of the release
+workflow is a rehearsal and deploys nothing. Each deploy passes the same lint, typecheck and
+test gates as CI.
 
 - **HTTPS**: `http://` requests receive a `301` to `https://` (verified with `curl -I`). The CSP
   below also carries `upgrade-insecure-requests`.

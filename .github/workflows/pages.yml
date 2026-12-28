@@ -26,18 +26,30 @@ permissions:
   contents: read
 
 concurrency:
-  group: pages
+  # Only a run that deploys joins the shared group. Every finished release run
+  # starts this workflow, including a rehearsal and a failed release. Those runs
+  # deploy nothing, so each gets a group of its own and cannot cancel a deploy
+  # that is in progress. The test is the same as the one on the build job.
+  group: >-
+    ${{ (github.event_name == 'workflow_dispatch' ||
+    (github.event.workflow_run.conclusion == 'success' &&
+    github.event.workflow_run.event == 'push' &&
+    github.event.workflow_run.head_repository.full_name == github.repository))
+    && 'pages' || format('pages-noop-{0}', github.run_id) }}
   cancel-in-progress: true
 
 jobs:
   build:
     # Never publish a demo for a release that failed to ship, and never for a
     # rehearsal of the release workflow, which publishes nothing. Only a release
-    # run that was started by a tag push counts.
+    # run that a tag push started in this repository counts. A run that only
+    # carries the release workflow's name, such as one started by a pull
+    # request, is not a release.
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push')
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -60,6 +72,17 @@ jobs:
         with:
           ref: ${{ steps.ref.outputs.ref }}
           persist-credentials: false
+
+      # A release run points at a commit that carries a version tag. A manual
+      # run may deploy any ref, so this applies to release runs only.
+      - name: Check that the release commit is tagged
+        if: github.event_name == 'workflow_run'
+        run: |
+          git fetch --tags --quiet origin
+          if ! git tag --points-at HEAD | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::The commit of the release run carries no version tag."
+            exit 1
+          fi
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:

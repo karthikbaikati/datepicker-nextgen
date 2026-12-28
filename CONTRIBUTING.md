@@ -212,13 +212,28 @@ version, then a tag on the merged commit.
 Running `Release to npm` by hand from the Actions tab is a rehearsal. It runs the checks and packs
 the tarball, then stops before publishing.
 
+The workflow publishes to the `latest` tag only. Prerelease versions and backports of an older
+release line are not supported.
+
 ### How a release authenticates
 
 The workflow publishes through npm trusted publishing. npm accepts the publish because it comes
-from `release.yml` in this repository, so the repository stores no npm token. The package settings
-on npmjs.com name the trusted publisher: user `karthikbaikati`, repository `datepicker-nextgen`,
-workflow `release.yml`, with `npm publish` allowed. npm attaches a signed provenance attestation
-to every version published this way.
+from `release.yml` in this repository, so no workflow uses an npm token. npm attaches a signed
+provenance attestation to every version published this way.
+
+The trusted publisher is created on npmjs.com, in the package settings under Trusted Publisher:
+provider GitHub Actions, organization or user `karthikbaikati`, repository `datepicker-nextgen`,
+workflow filename `release.yml`, environment name left empty, and `npm publish` ticked under
+allowed actions. Without that tick a new trusted publisher can only stage a package.
+
+npm expires a new trusted publisher that has not completed a publish within 48 hours of being
+created. Create it on the day of the first release that uses it. After that first publish it no
+longer expires. npm does not check the values when they are saved, so a typo or an expired entry
+only shows up as a failed `Publish to npm` job. The log usually shows a 404 Not Found from the
+registry and does not mention trusted publishing. To recover, delete the entry on npmjs.com,
+create it again and choose "Re-run failed jobs" on the run in the Actions tab. The tag does not
+need to be pushed again. The packed tarball is kept for 7 days. After that, choose "Re-run all
+jobs" instead.
 
 The job that publishes does not check out the repository and does not install dependencies. It
 receives the packed tarball from the job that ran the checks. No linter, test runner or bundler
