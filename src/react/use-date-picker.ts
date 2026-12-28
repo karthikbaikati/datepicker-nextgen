@@ -652,7 +652,7 @@ export function useDatePicker(options: UseDatePickerOptions = EMPTY_OPTIONS): Us
 
   const getPresetProps = useCallback(
     (preset: ResolvedPreset, props?: DatePickerProps): DatePickerProps => {
-      let active = false;
+      let active: boolean;
       try {
         active = preset.isActive(snapshot.value, presetContext);
       } catch {
