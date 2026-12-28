@@ -20,9 +20,11 @@ import {
   resolveYearSpan,
 } from './calendar';
 import {
-  clampSelection,
+  MAX_SPAN_DAYS,
+  clampSelectionByRole,
   evaluateDate,
-  evaluateRange,
+  evaluateRangeSpan,
+  evaluateSelection,
   nextBlockedAfter,
   previousBlockedBefore,
   resolveConstraints,
@@ -48,6 +50,7 @@ import {
   clampDate,
   clampTime,
   diffInDays,
+  fromObjectPrototype,
   isAfter,
   isBefore,
   isSameDay,
@@ -72,7 +75,9 @@ import {
   isSelectionEmpty,
   normalizeValueInput,
   selectionDuration,
+  unitRangeFor,
   withTimes,
+  type SelectionResult,
 } from './selection';
 import type {
   ActiveField,
@@ -144,6 +149,13 @@ const CONSTRAINT_KEYS: readonly (keyof EngineOptions)[] = [
 ];
 
 const VALID: CalendarSnapshot['validation'] = Object.freeze({ valid: true });
+
+/**
+ * A date list up to this long is judged again on every snapshot rebuild. A rebuild
+ * already asks the rules about every day cell it draws, so a short list adds
+ * little. Only a longer list keeps its verdict between rebuilds.
+ */
+const MAX_DATES_JUDGED_EACH_REBUILD = 100;
 
 /** Zoom levels, innermost first. `zoomOut` walks up it, `zoomIn` walks back down. */
 const ZOOM_ORDER: readonly CalendarView[] = ['day', 'month', 'year', 'decade'];
@@ -222,6 +234,15 @@ interface Previous {
   readonly settings: ResolvedSettings;
 }
 
+/** A remembered `validation` together with everything it was computed from. */
+interface Verdict {
+  readonly value: SelectionValue;
+  readonly constraints: ResolvedConstraints;
+  readonly activeField: ActiveField;
+  readonly anchor: PlainDate | null;
+  readonly validation: CalendarSnapshot['validation'];
+}
+
 interface PickOptions {
   field?: ActiveField;
   reason?: ChangeReason;
@@ -235,6 +256,18 @@ interface ApplyValueMeta {
   date?: PlainDate;
   /** Move the view to the value's start instead of only scrolling it into sight. */
   jumpToStart?: boolean;
+}
+
+/**
+ * A field of a `PickOptions` or an `ApplyValueMeta` object. Both are built in this
+ * file with only the keys a call needs. A plain read of a missing key would be
+ * answered by whatever a polluted `Object.prototype` holds.
+ */
+function ownOption<T extends object, K extends keyof T & string>(
+  source: T | undefined,
+  key: K,
+): T[K] | undefined {
+  return source && !fromObjectPrototype(source, key) ? source[key] : undefined;
 }
 
 const isRangeMode = (mode: SelectionMode): boolean => RANGE_MODES.has(mode);
@@ -254,9 +287,10 @@ function optionsDiffer(
   return false;
 }
 
-function toValidation(evaluation: DayEvaluation): CalendarSnapshot['validation'] {
-  if (evaluation.selectable) return VALID;
-  return { valid: false, reason: evaluation.reason, message: evaluation.message };
+/** The snapshot form of a verdict. `null` is the answer of a check that found nothing wrong. */
+function toValidation(evaluation: DayEvaluation | null): CalendarSnapshot['validation'] {
+  if (!evaluation || evaluation.selectable) return VALID;
+  return Object.freeze({ valid: false, reason: evaluation.reason, message: evaluation.message });
 }
 
 function positiveCount(value: number | undefined, fallback: number): number {
@@ -278,10 +312,66 @@ const MAX_NAVIGATION_MONTHS = (MAX_YEAR - MIN_YEAR + 1) * 12;
  * Coerce host input to a date the engine may store: `toPlainDate` settles the
  * shape, `clampYear` the reach. Every date that enters through an option or an
  * action goes through here, so nothing downstream can meet an unformattable year.
+ *
+ * The result is frozen. Snapshots, callbacks and `getValue` hand stored dates out
+ * by reference, and a write to one would change engine state without a notice.
+ * `toPlainDate` always builds a new object, so no host object is ever frozen.
  */
 function readDate(input: DateInput): PlainDate | null {
   const date = toPlainDate(input);
-  return date ? clampYear(date) : null;
+  return date ? Object.freeze(clampYear(date)) : null;
+}
+
+/**
+ * A frozen copy of a host time. The host object itself is neither stored nor
+ * frozen, so the host stays free to reuse or change it.
+ */
+function sealTime(time: PlainTime | null): PlainTime | null {
+  if (!time || Object.isFrozen(time)) return time;
+  return Object.freeze({ hour: time.hour, minute: time.minute, second: time.second });
+}
+
+/**
+ * The `times` a selection carries itself. Most selections carry none, and a plain
+ * read would then be answered by whatever a polluted `Object.prototype` holds.
+ */
+function ownTimes(value: SelectionValue): SelectionValue['times'] {
+  return fromObjectPrototype(value, 'times') ? undefined : value.times;
+}
+
+/**
+ * Freeze a selection all the way down, in place. The engine hands its stored
+ * value out by reference (snapshot, `onChange`, preset and constraint contexts,
+ * `getValue`), so a host that sorts `dates` or edits a date would otherwise
+ * change the selection behind the engine's back. Freezing costs nothing per
+ * snapshot and keeps `snapshot.value` the same object between changes.
+ *
+ * Every object reached here was built by the library: the containers by the
+ * reducers and normalizers, the dates by `toPlainDate` and date arithmetic.
+ */
+function sealValue(value: SelectionValue): SelectionValue {
+  // The outer object is frozen last, so a frozen one is already sealed throughout.
+  if (Object.isFrozen(value)) return value;
+  for (const date of value.dates) Object.freeze(date);
+  Object.freeze(value.dates);
+  Object.freeze(value.range.start);
+  Object.freeze(value.range.end);
+  Object.freeze(value.range);
+  // A `times` that a polluted prototype answers for was not built here, so it
+  // is not rewritten or frozen.
+  const times = ownTimes(value);
+  if (times && !Object.isFrozen(times)) {
+    times.start = sealTime(times.start);
+    times.end = sealTime(times.end);
+    Object.freeze(times);
+  }
+  return Object.freeze(value);
+}
+
+/** A time bound the host set. One that only `Object.prototype` supplies is not a bound. */
+function timeBound(bounds: EngineOptions['time'], key: 'minTime' | 'maxTime'): PlainTime | null {
+  if (typeof bounds !== 'object' || bounds === null) return null;
+  return fromObjectPrototype(bounds, key) ? null : (bounds[key] ?? null);
 }
 
 /** {@link readDate} for a whole selection. Returns the input by reference when nothing moved. */
@@ -304,7 +394,7 @@ function normalizeBounded(input: ValueInput, mode: SelectionMode): SelectionValu
   const value = normalizeValueInput(input, mode);
   const bounded = boundValue(value);
   // Clamping can fold two absurd dates onto one day; a second pass re-sorts and de-duplicates.
-  return bounded === value ? value : normalizeValueInput(bounded, mode);
+  return sealValue(bounded === value ? value : normalizeValueInput(bounded, mode));
 }
 
 function resolveFirstDayOfWeek(option: EngineOptions['firstDayOfWeek'], locale: string): number {
@@ -322,20 +412,26 @@ export class DatePickerEngine implements DatePickerEngineApi {
   private settings: ResolvedSettings;
   private state: EngineState;
   private snapshot: CalendarSnapshot | null = null;
+  /** The last verdict on a long date list, kept by `validate` until what it read changes. */
+  private verdict: Verdict | null = null;
   private readonly listeners = new Set<() => void>();
   private destroyed = false;
 
   constructor(options: EngineOptions = {}) {
-    this.options = { ...options };
-    this.settings = this.buildSettings(null);
+    // The options live on an object with no prototype. An option the host never
+    // set then reads as `undefined`, not as a value some other script left on
+    // `Object.prototype`. Every read below goes through this copy, never through
+    // the raw argument, which also makes a `null` argument mean "no options".
+    const o = Object.assign(Object.create(null) as EngineOptions, options);
+    this.options = o;
+    this.settings = this.buildSettings(o, null);
 
     const settings = this.settings;
-    const initial = options.value !== undefined ? options.value : (options.defaultValue ?? null);
+    const initial = o.value !== undefined ? o.value : (o.defaultValue ?? null);
     const value = normalizeBounded(initial ?? null, settings.mode);
     const pending = isRangeMode(settings.mode) && !!value.range.start && !value.range.end;
     const selected = firstDateOf(value);
-    const view =
-      readDate(options.month) ?? readDate(options.defaultMonth) ?? selected ?? settings.today;
+    const view = readDate(o.month) ?? readDate(o.defaultMonth) ?? selected ?? settings.today;
 
     this.state = {
       value,
@@ -350,7 +446,7 @@ export class DatePickerEngine implements DatePickerEngineApi {
       view: 'day',
       activeField: pending ? 'end' : 'start',
       anchor: pending ? value.range.start : null,
-      times: value.times ?? null,
+      times: ownTimes(value) ?? null,
       announcement: '',
     };
     this.state.previewRange = this.buildPreview();
@@ -444,7 +540,7 @@ export class DatePickerEngine implements DatePickerEngineApi {
       activeField: st.activeField,
       anchor: st.anchor,
       isSelecting: st.anchor !== null,
-      isComplete: isSelectionComplete(value, s.mode),
+      isComplete: isSelectionComplete(value, s.mode, s.constraints.minSelections),
       isEmpty,
       duration,
       durationLabel:
@@ -465,10 +561,7 @@ export class DatePickerEngine implements DatePickerEngineApi {
       years: buildYearOptions(st.viewMonth, minDate, maxDate, s.locale, s.formatters, s.yearRange),
       monthOptions: buildMonthOptions(st.viewMonth, minDate, maxDate, s.locale, s.formatters),
       labels: s.labels,
-      validation:
-        rangeLike && value.range.start && value.range.end
-          ? toValidation(evaluateRange(value.range, s.constraints, ctx))
-          : VALID,
+      validation: this.validate(ctx),
       announcement: st.announcement,
     };
 
@@ -506,8 +599,20 @@ export class DatePickerEngine implements DatePickerEngineApi {
     if (!changed) return;
 
     const previousSettings = this.settings;
-    this.options = { ...previousOptions, ...options };
-    this.settings = this.buildSettings({ options: previousOptions, settings: previousSettings });
+    // Resolve first, store after. If resolving throws, the engine keeps its old
+    // options and its old settings, which still agree with each other. Storing
+    // the options first left it reporting options it was not enforcing.
+    const nextOptions = Object.assign(
+      Object.create(null) as EngineOptions,
+      previousOptions,
+      options,
+    );
+    const nextSettings = this.buildSettings(nextOptions, {
+      options: previousOptions,
+      settings: previousSettings,
+    });
+    this.options = nextOptions;
+    this.settings = nextSettings;
 
     const s = this.settings;
     const modeChanged = previousSettings.mode !== s.mode;
@@ -603,7 +708,7 @@ export class DatePickerEngine implements DatePickerEngineApi {
     const s = this.settings;
     if (isSelectionEmpty(this.state.value) && this.state.anchor === null) return;
 
-    const next = emptySelection();
+    const next = sealValue(emptySelection());
     if (!s.controlledValue) this.state.value = next;
     this.state.times = null;
     this.state.anchor = null;
@@ -651,12 +756,16 @@ export class DatePickerEngine implements DatePickerEngineApi {
     }
     if (!produced) return;
 
-    const clamped = clampSelection(produced, s.constraints, this.constraintContext());
+    // The ends of a preset range are put to the host rule by role, as the verdict
+    // on the stored range puts them. The field that happens to be active when the
+    // chip is pressed says nothing about a range that arrives whole.
+    const clamped = clampSelectionByRole(produced, s.constraints, this.constraintContext());
     if (!clamped) return;
 
     const applied = preset;
-    this.applyValue(clamped, { reason: 'preset', preset: applied, jumpToStart: true }, () => {
-      this.invoke('onPresetApply', this.options.onPresetApply, applied, clamped);
+    const next = sealValue(clamped);
+    this.applyValue(next, { reason: 'preset', preset: applied, jumpToStart: true }, () => {
+      this.invoke('onPresetApply', this.options.onPresetApply, applied, next);
     });
   }
 
@@ -749,15 +858,19 @@ export class DatePickerEngine implements DatePickerEngineApi {
     if (this.destroyed) return;
     const s = this.settings;
     const bounds = this.options.time;
-    const bounded = time ? clampTime(time, bounds?.minTime, bounds?.maxTime) : null;
-    const current = this.state.value.times ?? this.state.times ?? { start: null, end: null };
+    const bounded = time
+      ? clampTime(time, timeBound(bounds, 'minTime'), timeBound(bounds, 'maxTime'))
+      : null;
+    const current = ownTimes(this.state.value) ?? this.state.times ?? { start: null, end: null };
     const times =
       field === 'end'
         ? { start: current.start, end: bounded }
         : { start: bounded, end: current.end };
 
-    const next = withTimes(this.state.value, times);
-    this.state.times = times;
+    // Sealing swaps the host's time object for a frozen copy, so the stored pair
+    // is read back from the sealed value instead of kept from the local above.
+    const next = sealValue(withTimes(this.state.value, times));
+    this.state.times = next.times ?? null;
     if (!s.controlledValue) this.state.value = next;
     this.markDirty();
     this.notify();
@@ -765,7 +878,7 @@ export class DatePickerEngine implements DatePickerEngineApi {
     this.emitChange(next, {
       reason: 'time',
       mode: s.mode,
-      isComplete: isSelectionComplete(next, s.mode),
+      isComplete: isSelectionComplete(next, s.mode, s.constraints.minSelections),
       duration: selectionDuration(next, s.mode, s.rangeSemantics),
     });
   }
@@ -775,6 +888,9 @@ export class DatePickerEngine implements DatePickerEngineApi {
   /**
    * Parse free text and route it through the normal selection path, so typed
    * dates obey exactly the same constraints as clicked ones.
+   *
+   * In a unit mode the first date in the text is the one that is picked, so that
+   * day has to be available.
    */
   parseInput(text: string, field?: ActiveField): boolean {
     if (this.destroyed || typeof text !== 'string' || text.trim() === '') return false;
@@ -794,6 +910,10 @@ export class DatePickerEngine implements DatePickerEngineApi {
       if (!this.pick(start, { reason: 'input', field: 'start', restart: true })) return false;
       const end = range?.end ? readDate(range.end) : null;
       if (!end) return true;
+      // One pick selects a whole week, month, quarter or year. An end that lies in the
+      // unit the start has just selected adds nothing, so it is not picked. The rules
+      // may refuse that day, and the unit is selected already.
+      if (this.inSelectedUnit(end)) return true;
       return this.pick(end, { reason: 'input' });
     }
 
@@ -902,6 +1022,7 @@ export class DatePickerEngine implements DatePickerEngineApi {
     this.destroyed = true;
     this.listeners.clear();
     this.snapshot = null;
+    this.verdict = null;
     this.state.previewRange = null;
     this.state.hoveredDate = null;
   }
@@ -973,18 +1094,67 @@ export class DatePickerEngine implements DatePickerEngineApi {
       focusedDate: this.state.focusedDate,
       firstDayOfWeek: s.firstDayOfWeek,
       rangeSemantics: s.rangeSemantics,
-      clamp: (value) => clampSelection(value, s.constraints, ctx),
+      clamp: (value) => clampSelectionByRole(value, s.constraints, ctx),
     };
+  }
+
+  /**
+   * Verdict on the stored selection, whichever way it arrived. A value the host
+   * supplies (`value`, `defaultValue`, `setValue`) skips the checks a pick goes
+   * through, so this is where a disabled date or an over-long list is reported.
+   *
+   * A snapshot is rebuilt on every hover. A date list can be long, so in
+   * `multiple` mode a list of more than `MAX_DATES_JUDGED_EACH_REBUILD` dates
+   * keeps its verdict until the list, the constraints or the pick context
+   * change. A host rule whose answer changes is heard for such a list only
+   * then. A shorter list and every other selection are judged on each rebuild.
+   *
+   * In `range` mode the host rule is asked about each end of a complete range in
+   * its own role. The context passed here names the next pick, and after a range
+   * is complete that is a start again. See `evaluateSelection`.
+   */
+  private validate(ctx: ConstraintContext): CalendarSnapshot['validation'] {
+    const constraints = this.settings.constraints;
+    if (ctx.mode !== 'multiple' || ctx.value.dates.length <= MAX_DATES_JUDGED_EACH_REBUILD) {
+      return toValidation(evaluateSelection(ctx.value, constraints, ctx));
+    }
+
+    const kept = this.verdict;
+    if (
+      kept !== null &&
+      kept.value === ctx.value &&
+      kept.constraints === constraints &&
+      kept.activeField === ctx.activeField &&
+      kept.anchor === ctx.anchor
+    ) {
+      return kept.validation;
+    }
+    const validation = toValidation(evaluateSelection(ctx.value, constraints, ctx));
+    this.verdict = {
+      value: ctx.value,
+      constraints,
+      activeField: ctx.activeField,
+      anchor: ctx.anchor,
+      validation,
+    };
+    return validation;
   }
 
   private presetForShortcut(shortcut: string): DatePreset | undefined {
     const wanted = shortcut.toLowerCase();
     for (const preset of this.settings.presets) {
-      if (typeof preset.shortcut === 'string' && preset.shortcut.toLowerCase() === wanted) {
-        return preset;
-      }
+      if (ownShortcut(preset)?.toLowerCase() === wanted) return preset;
     }
     return undefined;
+  }
+
+  /** True in a unit mode when `date` lies in the week, month, quarter or year that is selected. */
+  private inSelectedUnit(date: PlainDate): boolean {
+    const s = this.settings;
+    if (!UNIT_MODES.has(s.mode)) return false;
+    const unit = unitRangeFor(date, s.mode, s.firstDayOfWeek);
+    const { start, end } = this.state.value.range;
+    return isSameDay(start, unit.start) && isSameDay(end, unit.end);
   }
 
   /**
@@ -993,67 +1163,127 @@ export class DatePickerEngine implements DatePickerEngineApi {
    */
   private pick(date: PlainDate, opts?: PickOptions): boolean {
     const s = this.settings;
-    if (opts?.field && opts.field !== this.state.activeField) {
-      this.state.activeField = opts.field;
-      if (opts.field === 'start') this.state.anchor = null;
-    }
+    const st = this.state;
 
-    const evaluation = evaluateDate(date, s.constraints, this.constraintContext());
+    // The field and anchor this pick asks for stay in locals until the pick is
+    // accepted. Writing them to state first meant a refused pick still moved the
+    // active field or dropped the anchor, and the next end pick was then judged
+    // without the span rules.
+    const wanted = ownOption(opts, 'field');
+    const named = wanted === 'start' || wanted === 'end';
+    const field = named ? wanted : st.activeField;
+    const anchor = field === 'start' && field !== st.activeField ? null : st.anchor;
+    // The reducer closes a range from the stored start when no anchor is pending,
+    // so the span rules are checked against that same day.
+    const openStart = s.mode === 'range' && field === 'end' && !st.value.range.end;
+    const spanAnchor = anchor ?? (openStart ? st.value.range.start : null);
+
+    const evaluation = evaluateDate(date, s.constraints, {
+      ...this.constraintContext(),
+      activeField: field,
+      anchor: spanAnchor,
+    });
     if (!evaluation.selectable) {
       this.invoke('onInvalidSelection', this.options.onInvalidSelection, date, evaluation);
       return false;
     }
 
-    const result = applySelection({
-      mode: s.mode,
-      value: this.state.value,
-      date,
-      activeField: this.state.activeField,
-      anchor: this.state.anchor,
-      firstDayOfWeek: s.firstDayOfWeek,
-      options: {
-        allowReverseRange: s.allowReverseRange,
-        toggleOnReselect: s.toggleOnReselect,
-        resetOnComplete: opts?.restart === true ? true : s.resetOnComplete,
-        autoAdvance: s.autoAdvance,
-        maxSelections: s.constraints.maxSelections,
-        rollingSelection: s.constraints.rollingSelection,
-        rangeSemantics: s.rangeSemantics,
-      },
-    });
+    const restart = ownOption(opts, 'restart') === true;
+    const reset = restart || s.resetOnComplete;
+    // Typed text says which date is wanted. Naming the date that is already selected
+    // must not clear it. In `multiple` mode a typed date still toggles, as a click does.
+    const typed = ownOption(opts, 'reason') === 'input' && s.mode !== 'multiple';
+    // Text for one end of a complete range that names the day this end already has
+    // changes nothing. A range that is typed whole starts over.
+    const { start: storedStart, end: storedEnd } = st.value.range;
+    if (typed && named && !restart && s.mode === 'range' && storedStart && storedEnd) {
+      if (isSameDay(date, field === 'end' ? storedEnd : storedStart)) return true;
+    }
+    const reduce = (resetOnComplete: boolean): SelectionResult =>
+      applySelection({
+        mode: s.mode,
+        value: st.value,
+        date,
+        activeField: field,
+        anchor,
+        firstDayOfWeek: s.firstDayOfWeek,
+        options: {
+          allowReverseRange: s.allowReverseRange,
+          toggleOnReselect: s.toggleOnReselect && !typed,
+          resetOnComplete,
+          autoAdvance: s.autoAdvance,
+          maxSelections: s.constraints.maxSelections,
+          minSelections: s.constraints.minSelections,
+          rollingSelection: s.constraints.rollingSelection,
+          rangeSemantics: s.rangeSemantics,
+        },
+      });
+    let result = reduce(reset);
+
+    // The check above judged one day, and it reads the span rules only while an
+    // end pick is pending. A pick can also close or reshape a range without one
+    // (`autoAdvance` off, or an edge moved with `resetOnComplete` off), so the
+    // range the reducer produced answers to the span rules before it is stored.
+    if (s.mode === 'range' && result.changed) {
+      const span = evaluateRangeSpan(result.value.range, s.constraints);
+      if (span) {
+        // A plain pick on a complete range with `resetOnComplete` off moves an edge.
+        // When the moved edge breaks a span rule, the pick starts a new range on
+        // that day, as it does with `resetOnComplete` on. A refusal would leave no
+        // click that moves a range past a blocked day. The day is asked about again
+        // as a start, because that is what it becomes. A pick that names a field
+        // and a pick that closes a range are refused.
+        const movesEdge = !reset && !named && !!st.value.range.start && !!st.value.range.end;
+        const refusal = movesEdge
+          ? evaluateDate(date, s.constraints, {
+              ...this.constraintContext(),
+              activeField: 'start',
+              anchor: null,
+            })
+          : span;
+        if (!movesEdge || !refusal.selectable) {
+          this.invoke('onInvalidSelection', this.options.onInvalidSelection, date, refusal);
+          return false;
+        }
+        result = reduce(true);
+      }
+    }
+
+    const value = sealValue(result.value);
 
     // Selection always happens in the day grid, so a pick lands the user back on it.
     this.state.view = 'day';
     this.state.activeField = result.activeField;
     this.state.anchor = result.anchor;
     this.state.focusedDate = date;
-    this.state.times = result.value.times ?? this.state.times;
-    if (!s.controlledValue) this.state.value = result.value;
+    this.state.times = ownTimes(value) ?? this.state.times;
+    if (!s.controlledValue) this.state.value = value;
     this.ensureVisible(date);
     this.state.previewRange = this.buildPreview();
-    this.state.announcement = this.describe(result.value);
+    this.state.announcement = this.describe(value);
     this.markDirty();
     this.notify();
 
     if (result.changed) {
-      this.emitChange(result.value, {
-        reason: opts?.reason ?? result.reason,
+      this.emitChange(value, {
+        reason: ownOption(opts, 'reason') ?? result.reason,
         mode: s.mode,
         isComplete: result.isComplete,
         date,
-        duration: selectionDuration(result.value, s.mode, s.rangeSemantics),
+        duration: selectionDuration(value, s.mode, s.rangeSemantics),
       });
     }
     return true;
   }
 
   /** Commit a whole value at once (presets, `setValue`, parsed ranges). */
-  private applyValue(next: SelectionValue, meta: ApplyValueMeta, beforeEmit?: () => void): void {
+  private applyValue(input: SelectionValue, meta: ApplyValueMeta, beforeEmit?: () => void): void {
     const s = this.settings;
+    const next = sealValue(input);
     const pending = isRangeMode(s.mode) && !!next.range.start && !next.range.end;
 
     if (!s.controlledValue) this.state.value = next;
-    this.state.times = next.times ?? this.state.times;
+    this.state.times = ownTimes(next) ?? this.state.times;
     this.state.view = 'day';
     this.state.anchor = pending ? next.range.start : null;
     this.state.activeField = pending ? 'end' : 'start';
@@ -1061,7 +1291,7 @@ export class DatePickerEngine implements DatePickerEngineApi {
     const focus = firstDateOf(next);
     if (focus) {
       this.state.focusedDate = clampDate(focus, s.constraints.minDate, s.constraints.maxDate);
-      if (meta.jumpToStart) this.applyViewMonth(focus);
+      if (ownOption(meta, 'jumpToStart')) this.applyViewMonth(focus);
       else this.ensureVisible(focus);
     }
     this.state.previewRange = this.buildPreview();
@@ -1073,16 +1303,18 @@ export class DatePickerEngine implements DatePickerEngineApi {
     this.emitChange(next, {
       reason: meta.reason,
       mode: s.mode,
-      isComplete: isSelectionComplete(next, s.mode),
-      date: meta.date,
-      preset: meta.preset,
+      isComplete: isSelectionComplete(next, s.mode, s.constraints.minSelections),
+      date: ownOption(meta, 'date'),
+      preset: ownOption(meta, 'preset'),
       duration: selectionDuration(next, s.mode, s.rangeSemantics),
     });
   }
 
   private normalizeIncoming(input: ValueInput): SelectionValue {
     const next = normalizeBounded(input, this.settings.mode);
-    return !next.times && this.state.times ? withTimes(next, this.state.times) : next;
+    return !ownTimes(next) && this.state.times
+      ? sealValue(withTimes(next, this.state.times))
+      : next;
   }
 
   /** Re-derive the half-picked range state after a value arrives from outside. */
@@ -1115,7 +1347,8 @@ export class DatePickerEngine implements DatePickerEngineApi {
     // Derived months (`viewMonth ± n`) may overshoot the stored bounds; the view itself never does.
     const bounded = clampYear(month);
     let out = bounded === month ? month : startOfMonth(bounded);
-    if (!s.restrictNavigation) return out;
+    // Frozen on the way out: the view month is stored and handed to `onMonthChange`.
+    if (!s.restrictNavigation) return Object.freeze(out);
     const { minDate, maxDate } = s.constraints;
     if (maxDate) {
       // The last month the strip may start on still shows `maxDate` in its last panel.
@@ -1126,7 +1359,7 @@ export class DatePickerEngine implements DatePickerEngineApi {
       const first = startOfMonth(minDate);
       if (isBefore(out, first)) out = first;
     }
-    return out;
+    return Object.freeze(out);
   }
 
   /** Mutates the view month and announces it; the caller owns dirty-marking and notifying. */
@@ -1226,12 +1459,17 @@ export class DatePickerEngine implements DatePickerEngineApi {
 
     const span = Math.abs(diffInDays(anchor, forward ? end : start));
     const max = s.constraints.maxNights;
+    // The band never reaches past `MAX_SPAN_DAYS` from the anchor. That is as far
+    // as the walk below looks for an unavailable day, and a longer span is refused
+    // unread when a day rule would have to be probed, so the days beyond it were
+    // never checked.
+    let reach = MAX_SPAN_DAYS;
     if (max !== null) {
-      const reach = Math.max(0, s.rangeSemantics === 'nights' ? max : max - 1);
-      if (span > reach) {
-        if (forward) cappedEnd = addDays(anchor, reach);
-        else cappedStart = subDays(anchor, reach);
-      }
+      reach = Math.min(reach, Math.max(0, s.rangeSemantics === 'nights' ? max : max - 1));
+    }
+    if (span > reach) {
+      if (forward) cappedEnd = addDays(anchor, reach);
+      else cappedStart = subDays(anchor, reach);
     }
 
     const limit = Math.max(1, Math.abs(diffInDays(anchor, forward ? cappedEnd : cappedStart)));
@@ -1254,8 +1492,11 @@ export class DatePickerEngine implements DatePickerEngineApi {
 
   /* -------------------------------- settings ------------------------------- */
 
-  private buildSettings(previous: Previous | null): ResolvedSettings {
-    const o = this.options;
+  /**
+   * Resolve `o` into settings. The options come in as an argument so a caller can
+   * resolve a candidate set and store it only once this has returned.
+   */
+  private buildSettings(o: EngineOptions, previous: Previous | null): ResolvedSettings {
     const before = previous ? previous.options : null;
     const cached = previous ? previous.settings : null;
 
@@ -1276,12 +1517,16 @@ export class DatePickerEngine implements DatePickerEngineApi {
     const today =
       todaySame && cached
         ? cached.today
-        : (readDate(o.today) ?? clampYear(currentDate(o.timeZone)));
+        : (readDate(o.today) ?? Object.freeze(clampYear(currentDate(o.timeZone))));
 
     const constraints =
       cached && before !== null && todaySame && !optionsDiffer(before, o, CONSTRAINT_KEYS)
         ? cached.constraints
         : resolveConstraints({ ...o, rangeSemantics }, today);
+    // A focus, a view month or a preset clamped onto a bound is that bound, by
+    // reference. The bounds are frozen like every other date the engine stores.
+    Object.freeze(constraints.minDate);
+    Object.freeze(constraints.maxDate);
 
     const yearRange =
       cached && before !== null && before.yearRange === o.yearRange
@@ -1337,12 +1582,17 @@ export class DatePickerEngine implements DatePickerEngineApi {
   }
 }
 
+/** The shortcut a preset sets itself. One that only `Object.prototype` supplies is ignored. */
+function ownShortcut(preset: DatePreset): string | undefined {
+  if (fromObjectPrototype(preset, 'shortcut')) return undefined;
+  return typeof preset.shortcut === 'string' ? preset.shortcut : undefined;
+}
+
 function collectShortcuts(presets: readonly DatePreset[]): readonly string[] {
   const shortcuts: string[] = [];
   for (const preset of presets) {
-    if (typeof preset.shortcut === 'string' && preset.shortcut !== '') {
-      shortcuts.push(preset.shortcut);
-    }
+    const shortcut = ownShortcut(preset);
+    if (shortcut) shortcuts.push(shortcut);
   }
   return shortcuts;
 }

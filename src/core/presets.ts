@@ -24,6 +24,7 @@ import {
   endOfQuarter,
   endOfWeek,
   endOfYear,
+  fromObjectPrototype,
   getWeekday,
   isPlainDate,
   isSameDay,
@@ -95,15 +96,15 @@ export function normalizePresetResult(
   // `in` throws on a primitive, and a Proxy can throw from any trap, so the
   // shape is read inside a guard: a value the engine cannot read is no value.
   if (result == null || typeof result !== 'object') return null;
-  let shape: PresetShape | null;
   try {
-    shape = readPresetShape(result);
+    const shape = readPresetShape(result);
+    // The dates in the shape are host objects as well. A getter or a Proxy trap on one of
+    // them can throw when it is read, so they are converted inside the guard.
+    return shape ? coerce(shape.dates, shape.range, mode, shape.times) : null;
   } catch (error) {
     reportHostError('preset.getValue result', error, result);
     return null;
   }
-  if (!shape) return null;
-  return coerce(shape.dates, shape.range, mode, shape.times);
 }
 
 interface PresetShape {
@@ -112,20 +113,49 @@ interface PresetShape {
   times: SelectionValue['times'] | undefined;
 }
 
+/**
+ * Whether a preset result carries `key`, as its own field or through its class.
+ * A key that only `Object.prototype` answers was planted by another script, so
+ * it does not count. Otherwise every object would look like a range.
+ */
+function carries(source: object, key: string): boolean {
+  return key in source && !fromObjectPrototype(source, key);
+}
+
+/**
+ * Reads `key` from a preset, a preset result or the options of a factory. A key
+ * that only `Object.prototype` answers was planted by another script, so it
+ * reads as absent. A getter on a class of the host still counts.
+ */
+function field<T extends object, K extends keyof T & string>(source: T, key: K): T[K] | undefined {
+  return fromObjectPrototype(source, key) ? undefined : source[key];
+}
+
 /** Pull the dates out of whichever documented shape `getValue` returned. */
 function readPresetShape(result: object): PresetShape | null {
   if (isPlainDate(result)) return { dates: [result], range: emptyRange(), times: undefined };
 
   const candidate = result as Partial<SelectionValue> & Partial<DateRange>;
-  const looksLikeSelection = 'dates' in candidate || 'range' in candidate;
-  const looksLikeRange = 'start' in candidate || 'end' in candidate;
+  const looksLikeSelection = carries(candidate, 'dates') || carries(candidate, 'range');
+  const looksLikeRange = carries(candidate, 'start') || carries(candidate, 'end');
   if (!looksLikeSelection && !looksLikeRange) return null;
 
-  const dates = Array.isArray(candidate.dates) ? candidate.dates : [];
-  const range: DateRange = looksLikeSelection
-    ? { start: candidate.range?.start ?? null, end: candidate.range?.end ?? null }
-    : { start: candidate.start ?? null, end: candidate.end ?? null };
-  return { dates, range, times: candidate.times };
+  const listed = field(candidate, 'dates');
+  const dates = Array.isArray(listed) ? listed : [];
+  const span = looksLikeSelection ? field(candidate, 'range') : candidate;
+  const range: DateRange = span
+    ? { start: field(span, 'start') ?? null, end: field(span, 'end') ?? null }
+    : emptyRange();
+  return { dates, range, times: readTimes(field(candidate, 'times')) };
+}
+
+/**
+ * A new `times` pair for the selection. The engine stores the value a preset
+ * produces, and it must not store a container the host preset still holds.
+ */
+function readTimes(times: SelectionValue['times']): SelectionValue['times'] {
+  if (!times) return undefined;
+  return { start: field(times, 'start') ?? null, end: field(times, 'end') ?? null };
 }
 
 function coerce(
@@ -238,16 +268,20 @@ function upcomingFriday(today: PlainDate): PlainDate {
 
 /** Validate and freeze a preset definition. Use it for every custom preset. */
 export function createPreset(def: DatePreset): DatePreset {
-  if (!def || typeof def.id !== 'string' || def.id.trim() === '') {
+  // `id`, `getValue` and `label` are read off the definition itself. One that only
+  // a polluted `Object.prototype` supplies was never set on this definition.
+  const id = def ? field(def, 'id') : undefined;
+  if (typeof id !== 'string' || id.trim() === '') {
     throw new TypeError('createPreset: `id` must be a non-empty string');
   }
-  if (typeof def.getValue !== 'function') {
-    throw new TypeError(`createPreset: preset "${def.id}" must define a getValue function`);
+  if (typeof field(def, 'getValue') !== 'function') {
+    throw new TypeError(`createPreset: preset "${id}" must define a getValue function`);
   }
+  const label = field(def, 'label');
   return Object.freeze({
     ...def,
-    id: def.id,
-    label: typeof def.label === 'string' ? def.label : def.id,
+    id,
+    label: typeof label === 'string' ? label : id,
   });
 }
 
@@ -268,11 +302,11 @@ export function nightsPreset(nights: number, options: DurationPresetOptions = {}
   const count = Math.max(1, Math.trunc(nights) || 1);
   const plural = count === 1 ? '' : 's';
   return createPreset({
-    id: options.id ?? `${count}-night${plural}`,
-    label: options.label ?? `${count} night${plural}`,
-    hint: options.hint,
+    id: field(options, 'id') ?? `${count}-night${plural}`,
+    label: field(options, 'label') ?? `${count} night${plural}`,
+    hint: field(options, 'hint'),
     getValue: (ctx) => {
-      const start = durationAnchor(ctx, options.from);
+      const start = durationAnchor(ctx, field(options, 'from'));
       return produce(ctx, { start, end: addDays(start, count) });
     },
   });
@@ -283,11 +317,11 @@ export function daysPreset(days: number, options: DurationPresetOptions = {}): D
   const count = Math.max(1, Math.trunc(days) || 1);
   const plural = count === 1 ? '' : 's';
   return createPreset({
-    id: options.id ?? `${count}-day${plural}`,
-    label: options.label ?? `${count} day${plural}`,
-    hint: options.hint,
+    id: field(options, 'id') ?? `${count}-day${plural}`,
+    label: field(options, 'label') ?? `${count} day${plural}`,
+    hint: field(options, 'hint'),
     getValue: (ctx) => {
-      const start = durationAnchor(ctx, options.from);
+      const start = durationAnchor(ctx, field(options, 'from'));
       const span = ctx.rangeSemantics === 'nights' ? count : count - 1;
       return produce(ctx, { start, end: addDays(start, span) });
     },
@@ -297,11 +331,11 @@ export function daysPreset(days: number, options: DurationPresetOptions = {}): D
 /** Analytics framing: the `days`-day window ending today, inclusive of both ends. */
 export function lastNDaysPreset(days: number, options: WindowPresetOptions = {}): DatePreset {
   const count = Math.max(1, Math.trunc(days) || 1);
-  const includeToday = options.includeToday !== false;
+  const includeToday = field(options, 'includeToday') !== false;
   return createPreset({
-    id: options.id ?? `last-${count}-days`,
-    label: options.label ?? `Last ${count} day${count === 1 ? '' : 's'}`,
-    hint: options.hint,
+    id: field(options, 'id') ?? `last-${count}-days`,
+    label: field(options, 'label') ?? `Last ${count} day${count === 1 ? '' : 's'}`,
+    hint: field(options, 'hint'),
     getValue: (ctx) => {
       const end = includeToday ? ctx.today : subDays(ctx.today, 1);
       return produce(ctx, { start: subDays(end, count - 1), end });
@@ -312,11 +346,11 @@ export function lastNDaysPreset(days: number, options: WindowPresetOptions = {})
 /** The `days`-day window starting today (or tomorrow), inclusive of both ends. */
 export function nextNDaysPreset(days: number, options: WindowPresetOptions = {}): DatePreset {
   const count = Math.max(1, Math.trunc(days) || 1);
-  const includeToday = options.includeToday !== false;
+  const includeToday = field(options, 'includeToday') !== false;
   return createPreset({
-    id: options.id ?? `next-${count}-days`,
-    label: options.label ?? `Next ${count} day${count === 1 ? '' : 's'}`,
-    hint: options.hint,
+    id: field(options, 'id') ?? `next-${count}-days`,
+    label: field(options, 'label') ?? `Next ${count} day${count === 1 ? '' : 's'}`,
+    hint: field(options, 'hint'),
     getValue: (ctx) => {
       const start = includeToday ? ctx.today : addDays(ctx.today, 1);
       return produce(ctx, { start, end: addDays(start, count - 1) });
@@ -326,15 +360,15 @@ export function nextNDaysPreset(days: number, options: WindowPresetOptions = {})
 
 /** Fri → Sun. `offset` 0 = the upcoming weekend, 1 = the one after it. */
 export function weekendPreset(options: UnitPresetOptions & { offset?: number } = {}): DatePreset {
-  const offset = Math.trunc(options.offset ?? 0);
+  const offset = Math.trunc(field(options, 'offset') ?? 0);
   return createPreset({
     id:
-      options.id ??
+      field(options, 'id') ??
       (offset === 0 ? 'this-weekend' : offset === 1 ? 'next-weekend' : `weekend-plus-${offset}`),
     label:
-      options.label ??
+      field(options, 'label') ??
       (offset === 0 ? 'Weekend' : offset === 1 ? 'Next weekend' : `Weekend +${offset}`),
-    hint: options.hint ?? 'Fri – Sun',
+    hint: field(options, 'hint') ?? 'Fri – Sun',
     getValue: (ctx) => {
       const friday = addWeeks(upcomingFriday(ctx.today), offset);
       return produce(ctx, { start: friday, end: addDays(friday, 2) });
@@ -361,9 +395,9 @@ function unitLabel(unit: CalendarUnit, offset: number): string {
 /** The whole calendar week containing `today + offset weeks`, honouring `firstDayOfWeek`. */
 function weekPreset(offset: number, options: UnitPresetOptions = {}): DatePreset {
   return createPreset({
-    id: options.id ?? unitId('week', offset),
-    label: options.label ?? unitLabel('week', offset),
-    hint: options.hint,
+    id: field(options, 'id') ?? unitId('week', offset),
+    label: field(options, 'label') ?? unitLabel('week', offset),
+    hint: field(options, 'hint'),
     getValue: (ctx) => {
       const firstDay = normalizeFirstDayOfWeek(ctx.firstDayOfWeek);
       const base = addWeeks(ctx.today, offset);
@@ -376,9 +410,9 @@ function weekPreset(offset: number, options: UnitPresetOptions = {}): DatePreset
 export function monthPreset(offset: number, options: UnitPresetOptions = {}): DatePreset {
   const step = Math.trunc(offset);
   return createPreset({
-    id: options.id ?? unitId('month', step),
-    label: options.label ?? unitLabel('month', step),
-    hint: options.hint,
+    id: field(options, 'id') ?? unitId('month', step),
+    label: field(options, 'label') ?? unitLabel('month', step),
+    hint: field(options, 'hint'),
     getValue: (ctx) => {
       const base = addMonths(ctx.today, step);
       return produce(ctx, { start: startOfMonth(base), end: endOfMonth(base) });
@@ -390,9 +424,9 @@ export function monthPreset(offset: number, options: UnitPresetOptions = {}): Da
 export function quarterPreset(offset: number, options: UnitPresetOptions = {}): DatePreset {
   const step = Math.trunc(offset);
   return createPreset({
-    id: options.id ?? unitId('quarter', step),
-    label: options.label ?? unitLabel('quarter', step),
-    hint: options.hint,
+    id: field(options, 'id') ?? unitId('quarter', step),
+    label: field(options, 'label') ?? unitLabel('quarter', step),
+    hint: field(options, 'hint'),
     getValue: (ctx) => {
       const base = addMonths(ctx.today, step * 3);
       return produce(ctx, { start: startOfQuarter(base), end: endOfQuarter(base) });
@@ -404,9 +438,9 @@ export function quarterPreset(offset: number, options: UnitPresetOptions = {}): 
 export function yearPreset(offset: number, options: UnitPresetOptions = {}): DatePreset {
   const step = Math.trunc(offset);
   return createPreset({
-    id: options.id ?? unitId('year', step),
-    label: options.label ?? unitLabel('year', step),
-    hint: options.hint,
+    id: field(options, 'id') ?? unitId('year', step),
+    label: field(options, 'label') ?? unitLabel('year', step),
+    hint: field(options, 'hint'),
     getValue: (ctx) => {
       const base = addYears(ctx.today, step);
       return produce(ctx, { start: startOfYear(base), end: endOfYear(base) });
@@ -493,16 +527,24 @@ Object.freeze(builtInPresets);
 
 /** Look up a shipped preset by id. */
 export function getPreset(id: string): DatePreset | undefined {
-  return typeof id === 'string' ? builtInPresets[id] : undefined;
+  // Only ids the table itself holds. A plain lookup would also answer for
+  // `constructor`, `__proto__` and `toString`, which every object inherits.
+  if (typeof id !== 'string' || !Object.prototype.hasOwnProperty.call(builtInPresets, id)) {
+    return undefined;
+  }
+  return builtInPresets[id];
 }
 
+/**
+ * Shape test for a preset. `id` and `getValue` may be own fields or come from a
+ * class, but not from `Object.prototype`. Otherwise a polluted prototype would
+ * turn every object in a preset list into a preset.
+ */
 function isPresetLike(value: unknown): value is DatePreset {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    typeof (value as DatePreset).id === 'string' &&
-    typeof (value as DatePreset).getValue === 'function'
-  );
+  if (typeof value !== 'object' || value === null) return false;
+  const candidate = value as DatePreset;
+  if (typeof field(candidate, 'id') !== 'string') return false;
+  return typeof field(candidate, 'getValue') === 'function';
 }
 
 /**
@@ -600,14 +642,16 @@ export function resolvePresets(
     if (!isPresetLike(preset)) continue;
     const produced = normalizePresetResult(safeGetValue(preset, ctx), ctx.mode);
     const disabled = produced === null;
-    if (disabled && preset.hideWhenInvalid) continue;
+    // The optional fields are read off the preset itself. One that only a polluted
+    // `Object.prototype` supplies was never set on this preset.
+    if (disabled && field(preset, 'hideWhenInvalid')) continue;
 
+    const formatted = produced ? formatSelectionHint(produced, ctx, locale) : undefined;
     resolved.push({
       ...preset,
       disabled,
-      resolvedHint:
-        (produced ? formatSelectionHint(produced, ctx, locale) : undefined) ?? preset.hint,
-      isActive: preset.isActive ?? bindDefaultIsActive(preset, produced, ctx, current),
+      resolvedHint: formatted ?? field(preset, 'hint'),
+      isActive: field(preset, 'isActive') ?? bindDefaultIsActive(preset, produced, ctx, current),
     });
   }
 

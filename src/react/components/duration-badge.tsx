@@ -10,6 +10,7 @@ import { forwardRef } from 'react';
 import type { HTMLAttributes, ReactNode } from 'react';
 
 import { useDatePickerContext } from '../context';
+import { ownProps } from '../own-props';
 
 /** Props for {@link DurationBadge}. */
 export interface DurationBadgeProps extends Omit<HTMLAttributes<HTMLSpanElement>, 'children'> {
@@ -21,9 +22,10 @@ export interface DurationBadgeProps extends Omit<HTMLAttributes<HTMLSpanElement>
 
 /** The accent-tinted nights/days pill. Styled by `.dpng-header__badge`. */
 export const DurationBadge = forwardRef<HTMLSpanElement, DurationBadgeProps>(function DurationBadge(
-  { children, showWhenEmpty = false, className, ...rest },
+  props: DurationBadgeProps,
   ref,
 ) {
+  const { children, showWhenEmpty = false, className, ...rest } = ownProps(props);
   const { snapshot } = useDatePickerContext();
   const text = children ?? snapshot.durationLabel;
 

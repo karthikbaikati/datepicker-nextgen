@@ -11,6 +11,7 @@ import { createContext, useContext } from 'react';
 import type { ReactNode } from 'react';
 
 import type { ValueInput } from '../core/types';
+import { ownProps } from './own-props';
 import { useDatePicker } from './use-date-picker';
 import type { UseDatePickerOptions, UseDatePickerReturn } from './use-date-picker';
 
@@ -60,7 +61,7 @@ function isPickerInstance(candidate: unknown): candidate is UseDatePickerReturn 
  * ```
  */
 export function DatePickerProvider(props: DatePickerProviderProps): ReactNode {
-  const { picker, value, children, ...rest } = props;
+  const { picker, value, children, ...rest } = ownProps(props);
   const adopted = picker ?? (isPickerInstance(value) ? value : undefined);
 
   // Hooks cannot be skipped, so adopting still costs one engine. It is never

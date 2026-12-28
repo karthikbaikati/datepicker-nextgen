@@ -26,7 +26,7 @@ against `src/` and `demo/` at the time of writing: `innerHTML`, `dangerouslySetI
 
 The only console output in `src/` is two `console.error` sites: `reportHostError` in
 `src/core/intl.ts` (a host-supplied function threw or returned the wrong type) and
-`reportAttribute` in `src/vanilla/element.ts` (an attribute was dropped). Both are described
+`reportAttribute` in `src/vanilla/element.ts` (an attribute was ignored). Both are described
 below; nothing else is logged.
 
 ## Threat model
@@ -50,6 +50,13 @@ That covers `labels`, the header `title`, `dayMeta.note` / `badge` / `tooltip`, 
 accept a non-empty string or a finite number (rendered via `String()`) and drop anything else —
 an object, a function or `NaN` in a `note` produces no node rather than `"[object Object]"`.
 
+Preset chips get the same check. `presetLabel` (one in `src/react/components/preset-list.tsx`,
+one in `src/vanilla/renderer.ts`) shows a string `label` as it is and a finite number as its
+digits. Any other label is replaced by the preset `id`. A preset `hint` goes through `dayMetaText`
+in React, for the chip `title` and for the hint text, and through `metaText` in the vanilla
+renderer. A hint that is neither a non-empty string nor a finite number is left out.
+`tests/react/security.test.tsx` and `tests/vanilla/security.test.ts` cover both.
+
 ### The trust boundary that does exist: `dayMeta.style`, `dayMeta.className`, `dots[].color`
 
 Three `DayMeta` fields (`src/core/types.ts`) are not text and reach the cell as CSS:
@@ -58,8 +65,12 @@ Three `DayMeta` fields (`src/core/types.ts`) are not text and reach the cell as 
   `src/vanilla/renderer.ts`) accepts only a plain, non-array object and applies only its
   string- and number-valued entries with `CSSStyleDeclaration.setProperty`; the React binding
   (`dayMetaStyle` in `src/react/use-date-picker.ts`, used by `getDayProps`) filters the object the
-  same way before passing it to the `style` prop. A `style` that is a string, an array or `null`
-  is ignored in both.
+  same way before passing it to the `style` prop. It also drops a key that cannot be a CSS
+  property name: one that does not start with a letter or a hyphen, and a built-in member name
+  such as `hasOwnProperty`, `toString` or `length` (`NON_CSS_STYLE_KEYS`). React would throw on
+  such a key or replace a member of the element's style object with it. A `style` that is a
+  string, an array or `null` is ignored in both. `tests/react/security.test.tsx` covers the key
+  filter.
 - `className` — appended to the cell's class list only when it is a string; it is trimmed and an
   empty string adds nothing (`normalizeMeta` in the vanilla renderer, `dayClassName` in React).
 - `dots[].color` — `dots` must be an array (`Array.isArray`); each entry must be a string or an
@@ -78,23 +89,47 @@ no safe subset of CSS worth promising.
 ### Host-supplied functions
 
 `presets[].getValue`, `presets[].isActive`, `formatters.*`, `labels.*` functions, `dayMeta`,
-`isDateUnavailable`, every `on*` callback and every `subscribe` listener are host code. They run
-with the host page's privileges and the library neither sandboxes nor validates what they do.
-What it does guarantee is that none of them can take the picker down: every call site is guarded,
-the failure is reported and a default is used.
+`isDateUnavailable`, a `disabledDates` or `enabledDates` predicate, every `on*` callback and every
+`subscribe` listener are host code. They run with the host page's privileges and the library
+neither sandboxes nor validates what they do. What it does guarantee is that none of them can
+take the picker down: every call site is guarded, the failure is reported and a default is used.
 
-| Member                               | Guard                                                                                                                                             | On throw / bad result                                                                                                                                                     |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `on*` callbacks (`onChange` and kin) | `invoke` in `src/core/engine.ts`; state is committed before the callback fires                                                                    | `console.error` naming `options.<name>`; the action that triggered it returns normally                                                                                    |
-| `subscribe` listeners                | `notify` in `src/core/engine.ts`, iterating a copy of the set                                                                                     | `console.error` (`subscribe listener`); the remaining listeners still run                                                                                                 |
-| `formatters.*`, `labels.*` functions | `readMember` + `guardTextFn` in `src/core/intl.ts` (`resolveFormatters` / `resolveLabels`); a getter or Proxy trap that throws reads as absent    | Throw, or a result that is not a string / number / bigint: `console.error` once per function (a `WeakSet`), then the default implementation answers for that call         |
-| `dayMeta`                            | `try`/`catch` per cell in `buildMonths` (`src/core/calendar.ts`); a non-object result is ignored                                                  | `console.error` once per function; that cell renders without decoration                                                                                                   |
-| `isDateUnavailable`                  | `evaluateCustom` in `src/core/constraints.ts`                                                                                                     | Fails **closed**: the day is treated as unavailable; `console.error` once per function                                                                                    |
-| `presets[].getValue`                 | `safeGetValue` in `src/core/presets.ts` when presets are resolved for a snapshot; `normalizePresetResult` reads the returned shape inside a guard | `console.error` once per function and the chip is disabled; `applyPreset` in `src/core/engine.ts` additionally catches a throw and returns without changing the selection |
-| `presets[].isActive`                 | `try`/`catch` in `isPresetActive` (`src/vanilla/renderer.ts`) and `getPresetProps` (`src/react/use-date-picker.ts`)                               | The chip renders inactive; not logged                                                                                                                                     |
+| Member                               | Guard                                                                                                                                                           | On throw / bad result                                                                                                                                                                                                            |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `on*` callbacks (`onChange` and kin) | `invoke` in `src/core/engine.ts`; state is committed before the callback fires                                                                                  | `console.error` naming `options.<name>`; the action that triggered it returns normally                                                                                                                                           |
+| `subscribe` listeners                | `notify` in `src/core/engine.ts`, iterating a copy of the set                                                                                                   | `console.error` (`subscribe listener`); the remaining listeners still run                                                                                                                                                        |
+| `formatters.*`, `labels.*` functions | `readMember` + `guardTextFn` in `src/core/intl.ts` (`resolveFormatters` / `resolveLabels`); a getter or Proxy trap that throws reads as absent                  | Throw, or a result that is not a string / number / bigint: `console.error` once per function (a `WeakSet`), then the default implementation answers for that call                                                                |
+| `dayMeta`                            | `try`/`catch` per cell in `buildMonths` (`src/core/calendar.ts`); a non-object result is ignored                                                                | `console.error` once per function; that cell renders without decoration                                                                                                                                                          |
+| `isDateUnavailable`                  | `evaluateCustom` in `src/core/constraints.ts`                                                                                                                   | Fails **closed**: a throw counts the day as unavailable, with `console.error` once per function. Any truthy answer that is not a `DayEvaluation` blocks the day. A `message` that is not a string is replaced by the default one |
+| `disabledDates`, `enabledDates`      | `compileList` in `src/core/constraints.ts` wraps a predicate in `try`/`catch`                                                                                   | Fails **closed**: a `disabledDates` predicate that throws counts the day as disabled, an `enabledDates` predicate as not allowed. `console.error` once per function                                                              |
+| `presets[].getValue`                 | `safeGetValue` in `src/core/presets.ts` when presets are resolved for a snapshot; `normalizePresetResult` reads the returned shape and its dates inside a guard | `console.error` once per function, or once per result that throws when it is read, and the chip is disabled; `applyPreset` in `src/core/engine.ts` additionally catches a throw and returns without changing the selection       |
+| `presets[].isActive`                 | `try`/`catch` in `isPresetActive` (`src/vanilla/renderer.ts`) and `getPresetProps` (`src/react/use-date-picker.ts`)                                             | The chip renders inactive; not logged                                                                                                                                                                                            |
 
 `reportHostError` is the single `console.error` behind that table. Hot-path callers pass the
 offending function so a formatter that fails for every cell is logged one time, not once per cell.
+
+The vanilla binding does its own work after the `onChange`, `onComplete` and `onMonthChange`
+options. It emits the event, writes the bound input and closes the panel, and it does so also when
+the option throws (`handleChange`, `handleComplete` and `handleMonthChange` in
+`src/vanilla/mount.ts`). A handler added with `on()` that throws is caught and is not logged, and
+the other handlers still run (`emit`). `tests/vanilla/security.test.ts` covers the options.
+
+The selection and the dates the engine stores are its own state, handed out by reference, so they
+are frozen. `sealValue` in `src/core/engine.ts` freezes a stored selection all the way down:
+`dates` and every date in it, `range` and both ends, and the `times` pair with both times.
+`readDate` freezes every date that enters through an option or an action, and `clampMonth` freezes
+the view month. That covers `snapshot.value`, `today`, the focused and hovered dates, and every
+selection or date passed to `onChange`, `onComplete`, `onPresetApply`, `onFocusChange`,
+`onHoverChange` and `onMonthChange`. The `snapshot.validation` verdict is frozen too. A write to
+one of them throws a `TypeError` in strict mode and does nothing otherwise, and a throw inside a
+callback is reported like any other. An object the host passes in is never frozen. `toPlainDate`
+builds a new date from it, `copyTimes` in `src/core/selection.ts` and `readTimes` in
+`src/core/presets.ts` build a new `times` pair, and `sealTime` copies a time that is not already
+frozen. The snapshot object, its `months` and day cells, the `meta` argument of `onChange` and the
+result of `getOptions()` are not frozen. Neither is the date of a day cell, which is the date that
+`dayMeta`, `isDateUnavailable`, a `disabledDates` or `enabledDates` predicate and the `day` and
+`ariaDay` formatters receive for a rendered day. `tests/security-engine.test.ts` covers the frozen
+state.
 
 ### Attribute parsing in the custom element
 
@@ -115,22 +150,145 @@ only `start` and `end` are ever read. Setting
 `blocked-ranges='[{"__proto__":{"polluted":true},"start":"2026-09-10","end":"2026-09-12"}]'` and
 `disabled-dates='[{"__proto__":{"polluted":true}}]'` on a connected element leaves
 `Object.prototype` untouched; the first yields the range `{start, end}` and the second yields
-nothing. The `presets` attribute only resolves ids against the built-in table (`getPreset` in
-`src/core/presets.ts`); unknown ids are dropped. The `for` attribute is passed to
-`getElementById` and only an `<input>` is attached to.
+nothing.
+
+The `presets` attribute only resolves ids against the built-in table. `getPreset` in
+`src/core/presets.ts` answers only for an id the table holds itself, so an inherited name such as
+`constructor` or `toString` is dropped like any unknown id. `tests/security-engine.test.ts` covers
+the lookup.
+
+The `for` attribute is passed to `getElementById`, and the element attaches only to a text
+`<input>`: one whose `type` is `text`, `search`, `tel` or `url` (`isTextInput`). A missing or
+unknown `type` reads as `text`. Any other element with that id is reported with one
+`console.error` (`reportAttribute`) and the picker renders inline, so the element never writes to a
+hidden, password, checkbox or native date field.
+
+Text that is already in the input when the picker attaches is read once, like typed text
+(`bindInput` in `src/vanilla/mount.ts`). Text that parses and passes the constraints becomes the
+first state of the picker and is rewritten in the picker's format. The `onChange`, `onComplete`,
+`onMonthChange` and `onInvalidSelection` options do not run for it and no event is emitted. Text
+that gives no selection is left as it is, and so is a range whose end is refused. A picker that
+starts with a selection, or whose `value` the host controls, does not read the text and writes its
+own over it. `tests/vanilla/security.test.ts` covers these rules and the ones for `for`.
 
 `attributeChangedCallback` never throws into `window.onerror`: an attribute longer than
 `MAX_ATTRIBUTE_LENGTH` is dropped before any parsing, and a decode or update failure is caught.
 Both cases produce exactly one `console.error` naming the attribute (`reportAttribute`), and the
 element keeps its previous state.
 
+### When another script has changed `Object.prototype`
+
+The library cannot stop another script from adding a key to `Object.prototype`. It does make sure
+that such a key is not read as an option, a value or a field that the host never set.
+`fromObjectPrototype` in `src/core/plain-date.ts` is the shared test. It is true only when
+`Object.prototype` itself would answer the read, so an own field and a getter on a class (Luxon,
+Temporal) still count.
+
+- **Options and props.** The engine keeps its options on an object with no prototype, in the
+  constructor and in `setOptions` (`src/core/engine.ts`). `resolveConstraints`
+  (`src/core/constraints.ts`) reads from a copy of the same kind. The vanilla binding does this
+  for its options and for every `update()` patch (`ownOptions` in `src/vanilla/mount.ts`), for
+  the render config (`ownConfig` in `src/vanilla/renderer.ts`) and for the options set through
+  properties of the custom element. Every exported React component and `DatePickerProvider`
+  copy their props the same way (`ownProps` in `src/react/own-props.ts`). `useDatePicker` passes
+  an option on to the engine only when the host set it (`ownOption`), and `mergeProps` does not
+  merge a `style` or a handler that only `Object.prototype` supplies.
+- **Nested option objects.** A `labels` or `formatters` member counts only when the host object
+  carries it (`readMember` in `src/core/intl.ts`). The fields of the `time` option are read the
+  same way: `minTime` and `maxTime` in the engine (`timeBound`), `enabled`, `minuteStep` and
+  `use12Hours` in the vanilla renderer (`timeOption`), and `enabled`, `use12Hours`, `minTime`,
+  `maxTime` and `minuteStep` in the React `DatePicker` and `TimePicker` (`ownField` in
+  `src/react/own-props.ts`). So are the optional fields of a preset: `hint`, `isActive` and
+  `hideWhenInvalid` when presets are resolved (`field` in `src/core/presets.ts`), `shortcut` in
+  the engine (`ownShortcut`), and the `label` and `hint` a chip shows (`metaField` in the vanilla
+  renderer, `dayMetaField` in React). `field` in `src/core/presets.ts` also reads the `id`,
+  `label`, `hint`, `from`, `includeToday` and `offset` options of the preset factories, the `id`,
+  `getValue` and `label` of a definition given to `createPreset`, and the `id` and `getValue`
+  that make an entry of `presets` a preset (`isPresetLike`).
+- **Values.** `isPlainDate` and `toPlainDate` do not take `year`, `month` or `day` from the
+  prototype, and a `Date` is always read through its own methods. The `dates`, `range`, `start`,
+  `end` and `times` of a value are read only when the value carries them (`readField` and
+  `hasField` in `src/core/selection.ts`). So are the two ends of a range entry in
+  `disabledDates`, `enabledDates` and `blockedRanges` (`hasRangeKey` and `rangeEdge` in
+  `src/core/constraints.ts`), the two ends of an entry in the `blocked-ranges` attribute
+  (`toRangeList` in `src/vanilla/element.ts`) and the `times` of the stored selection (`ownTimes`
+  in the engine, `clampSelection`, and the time picker of each binding).
+- **Results of host functions.** The core reads a preset result (`carries` and `field` in
+  `src/core/presets.ts`), the `selectable`, `reason` and `message` of an `isDateUnavailable`
+  answer (`evaluateCustom`), the `holiday` flag of a `dayMeta` result (`buildMonths` in
+  `src/core/calendar.ts`) and the `isValid` flag of a library date (`isInvalidInstance` in
+  `src/core/adapters.ts`) from the object itself. Both renderers read the `note`, `badge`,
+  `tooltip`, `className`, `dots` and `style` of a `dayMeta` result, and the `color` and `label`
+  of a dot, the same way (`metaField` in the vanilla renderer, `dayMetaField` in React).
+- **`Intl` options.** Every options object given to an `Intl` constructor is built without a
+  prototype (`withoutPrototype` in `src/core/plain-date.ts`, `meridiemFormatOptions` in
+  `src/react/components/time-picker.tsx`). A `timeZone`, `calendar` or `hour12` on
+  `Object.prototype` does not change formatted text. The week data and the text direction of a
+  locale come from the `Intl.Locale` object or its class (`weekInfo` and `isRTL` in
+  `src/core/intl.ts`). In a browser that has neither the method nor the older accessor they are
+  not taken from `Object.prototype`, and the built-in table of week starts has no prototype.
+
+Some reads still go through the prototype chain. The known ones are:
+
+- A member that holds a function, such as the `on*` options that `useDatePicker` forwards and the
+  `toDate`, `toJSDate` and `valueOf` methods that a library adapter looks for. Putting a function
+  there takes a script that already runs in the page.
+- The `past` and `future` of a `yearRange` object (`resolveYearSpan` in `src/core/calendar.ts`).
+  Both are capped at `MAX_YEAR_SPAN` whatever they hold.
+- The `field` and `scrollIntoView` of the object that `select` and `focusDate` take as a second
+  argument (`src/core/engine.ts`).
+- The props of a React component where React copies them itself before the component runs, as
+  React 19 does when a host passes a `ref`. That copy includes the enumerable keys of
+  `Object.prototype`, and `ownProps` cannot tell such a key from a prop the host passed.
+- The fields of an object that a host builds itself and hands to an exported function, to a
+  preset `getValue` or to `handleKeyDown`. Examples are the `preferFuture` of the parse options,
+  the `minSelections` of an `applySelection` request, the modifier keys of a key event that is a
+  plain object, and the fields of a `ConstraintContext` or a `PresetContext`. The engine and both
+  bindings set every one of these on the objects they build, and a key event from the browser or
+  from React answers for its own modifier keys.
+
+`tests/security-constraints.test.ts`, `tests/security-engine.test.ts`,
+`tests/security-intl.test.ts`, `tests/security-presets.test.ts`, `tests/react/security.test.tsx`
+and `tests/vanilla/security.test.ts` each have a block that runs these reads against a changed
+prototype.
+
+### Elements that shadow `document.body` or `document.activeElement` by name
+
+An element with a `name` attribute can shadow the built-in document property of that name. A
+plain read of `document.body` or `document.activeElement` may then return that element. Both
+bindings read these properties through the accessor on `Document.prototype`, which such an
+element does not replace.
+
+- The React binding (`src/react/dom.ts`) reads `body`, `activeElement` and `documentElement` this
+  way and uses the result only when it is an `Element`. That covers the default portal target and
+  the viewport size in `Popover`, the element that focus returns to, the Tab focus trap, and the
+  focus tracking in the day grid and the zoom grid.
+- The vanilla binding (`documentProperty` in `src/vanilla/dom.ts`) reads the `body`,
+  `activeElement`, `defaultView` and `documentElement` of the document the picker lives in
+  through the same accessor.
+- The vanilla binding looks up a day cell only inside its own root (`dayKeyWithin` in
+  `src/vanilla/renderer.ts`), so markup around the picker that carries the `dpng-day` class and a
+  `data-date` attribute is not taken for a day. Each month grid is named by `aria-label` and
+  refers to no element id, so an element with the same id elsewhere in the page cannot name it.
+
+Both helpers fall back to the plain read where there is no `Document` global, or where the
+accessor refuses a document that another DOM implementation built. Document methods such as
+`getElementById`, `createElement` and `addEventListener` are called directly and are not covered.
+`tests/react/security.test.tsx` covers `body`, `activeElement` and `documentElement`.
+`tests/vanilla/security.test.ts` covers the same three and `defaultView`.
+
 ### Denial of service
 
-Everything the library does is synchronous on the UI thread, so the exposure is a frozen page,
-not a remote service. Every input that reaches a loop, a regular expression or an `Intl`
-formatter is bounded as follows. Each bound is exercised by `tests/security.test.ts`, which runs
-its heavy cases (100 kB and 1 MB strings, absurd numeric options) under a 2,000 ms wall-clock
-budget (`BUDGET_MS`).
+Everything the library does is synchronous on the thread that calls it. In a browser the exposure
+is a frozen page, not a remote service. On a server that renders the picker it is a slow
+response, and the module-level formatter and locale caches are shared by every request the
+process serves. Every input that reaches a loop, a regular expression, an `Intl` formatter or
+one of those caches is bounded as follows. `tests/security.test.ts` exercises the parser, the
+attributes, the edge dates and the numeric options. `tests/security-constraints.test.ts`,
+`tests/security-engine.test.ts` and `tests/security-intl.test.ts` exercise the bounds that name
+them below. These four suites run their heavy cases (100 kB and 1 MB strings, absurd numeric
+options, ranges far longer than `MAX_SPAN_DAYS`) under a 2,000 ms wall-clock budget
+(`BUDGET_MS`). `tests/react/security.test.tsx` gives its minute step cases 5,000 ms.
 
 **Free-text parser (`src/core/parse.ts`)**
 
@@ -173,10 +331,61 @@ budget (`BUDGET_MS`).
 - `numberOfMonths` is capped at `MAX_NUMBER_OF_MONTHS = 24` (`src/core/calendar.ts`, applied in
   `buildMonths` and in the engine's `buildSettings`).
 - `yearRange` is capped at `MAX_YEAR_SPAN = 1_000` years on each side (`toReach` in
-  `src/core/calendar.ts`), and `buildYearOptions` never lists a year outside
-  `[MIN_YEAR, MAX_YEAR]`.
+  `src/core/calendar.ts`). For a view year inside `[MIN_YEAR, MAX_YEAR]`, which is the only kind
+  the engine passes on, `buildYearOptions` lists no year outside those bounds. For any other view
+  year the list is still no longer than the two sides plus the view year itself.
 - `eachDayOfInterval` (`src/core/plain-date.ts`) returns an empty array when the span exceeds
-  10,000 days.
+  10,000 days. Its `step` is read as a whole number of at least 1. Zero, a negative number, a
+  fraction below 1 and a value that is not finite all count as 1, and a fraction above 1 loses
+  its fraction (`tests/security-intl.test.ts`).
+- No constraint check walks more than `MAX_SPAN_DAYS = 10_000` days (`src/core/constraints.ts`).
+  When `preventCrossingBlocked` is on, which is the default, and a day rule is set
+  (`disabledDates`, `enabledDates`, `blockedRanges`, `disabledDaysOfWeek` or `disableWeekends`),
+  a range longer than that is refused with the reason `max-span` before any day between its ends
+  is read (`evaluateSpan`), and `clampSelection` shortens such a range to that many days. With
+  crossing allowed, `clampSelection` walks back from an unavailable end at most that many days
+  and then returns `null` (`shrinkEnd`). `nextBlockedAfter` and `previousBlockedBefore` read at
+  most that many days whatever limit they are given. Past that point their `null` means the days
+  were not read. In the engine (`src/core/engine.ts`) a pick never stores a refused range. The pick
+  changes nothing and is reported through `onInvalidSelection`. There is one exception. With
+  `resetOnComplete: false`, a plain click whose moved edge would give a refused range starts a new
+  range on that day, if the day can be a start. A range that arrives through `value`,
+  `defaultValue` or `setValue` is stored, and `snapshot.validation` reports it as not valid. The
+  hover preview of a range ends that many days from its anchor (`capPreview`).
+  `tests/security-constraints.test.ts` and `tests/security-engine.test.ts` cover these.
+- `snapshot.validation` judges a date list of up to `MAX_DATES_JUDGED_EACH_REBUILD = 100` dates
+  each time the snapshot is rebuilt. A longer list keeps its verdict until the list, the
+  constraints or the active field changes, so a hover does not walk it again (`validate` in
+  `src/core/engine.ts`, `tests/security-engine.test.ts`).
+- A rolling `multiple` selection that holds more dates than `maxSelections` is cut down in one
+  pass (`keepNearest` in `src/core/selection.ts`). Each distance is measured once, and a date
+  whose distance is not a number is dropped first (`tests/security-engine.test.ts`).
+- The `locale` option goes through `resolveLocale` (`src/core/intl.ts`) before the engine, the
+  parser or the text of a bound input uses it. An underscore is read as a hyphen, and a
+  well-formed tag is used in its canonical form, so `en_gb` becomes `en-GB`. A value that is not
+  a string, an empty string, `'auto'`, a tag that `Intl.getCanonicalLocales` rejects and anything
+  longer than `MAX_LOCALE_LENGTH = 128` characters all become the runtime locale. The exported
+  format helpers take a locale directly. They replace one that is not a string or is over that
+  length the same way before it becomes part of a cache key (`keyLocale`).
+  `tests/security-intl.test.ts` covers this, and `tests/vanilla/security.test.ts` covers the
+  `locale` attribute.
+- The module-level memo tables are bounded. `remember` in `src/core/bounded-cache.ts` drops the
+  oldest entry before it adds one to a full table. The limits are `MAX_FORMATTERS = 512` date
+  formatters and `MAX_WEEK_INFO_ENTRIES = 128` week data entries (`src/core/intl.ts`),
+  `MAX_LOCALE_ENTRIES = 128` locales in each of the six parser tables (`src/core/parse.ts`) and
+  `MAX_TIME_ZONE_FORMATTERS = 128` time zone formatters (`src/core/plain-date.ts`). Every entry
+  can be rebuilt from its key, so a dropped entry costs time and never changes a result.
+  `tests/security-intl.test.ts` fills each table past its limit.
+- `today(timeZone)` (`src/core/plain-date.ts`) looks a zone up only when it is a non-empty string
+  of at most 64 characters. Any other value reads as no zone, and the answer is the date in the
+  runtime zone. A name that `Intl` does not know gives the same answer
+  (`tests/security-intl.test.ts`).
+- `time.minuteStep` is used only when it is a finite number of 1 or more, and it is floored to
+  whole minutes. Every other value, a string included, falls back to 30 (`minuteOptions` in
+  `src/react/components/time-picker.tsx`, `minuteStep` in `src/vanilla/renderer.ts`). The React
+  time picker also falls back to 30 for a step above 60. The step then gives at most 60 minute
+  marks in React and 1,440 times in each vanilla time list. `tests/react/security.test.tsx` and
+  `tests/vanilla/security.test.ts` cover the step.
 - Day dots are capped at 3 (`MAX_DOTS` in both bindings).
 
 **Still unbounded, by design**

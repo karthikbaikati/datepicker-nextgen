@@ -14,11 +14,17 @@ import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { plainDate, toISODate } from '../../src/core/plain-date';
+import { getWeekday, plainDate, toISODate } from '../../src/core/plain-date';
 import { createDatePicker, defineDatePickerElement } from '../../src/vanilla';
 import type { DatePickerChangeDetail, DatePickerInstance } from '../../src/vanilla/mount';
 import type { DatePickerElement } from '../../src/vanilla/element';
-import type { PlainDate, SelectionValue, VanillaOptions } from '../../src/vanilla';
+import type {
+  DayEvaluation,
+  PlainDate,
+  SelectionMode,
+  SelectionValue,
+  VanillaOptions,
+} from '../../src/vanilla';
 
 /** 2026-09-04 is a Friday; September 2026 starts on a Tuesday. */
 const TODAY: PlainDate = plainDate(2026, 9, 4);
@@ -48,6 +54,7 @@ function mount(options: VanillaOptions = {}): { instance: DatePickerInstance; ho
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   while (mounted.length > 0) {
     const entry = mounted.pop();
     if (!entry) continue;
@@ -204,6 +211,31 @@ describe('createDatePicker: interaction', () => {
     expect(range(instance.getValue())).toBe('..');
   });
 
+  it('still emits `change` and `complete` when the host callbacks throw', async () => {
+    const user = userEvent.setup();
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const onChange = vi.fn();
+    const complete = vi.fn();
+    const { instance, host } = mount({
+      mode: 'single',
+      onChange: () => {
+        throw new Error('host bug');
+      },
+      onComplete: () => {
+        throw new Error('host bug');
+      },
+    });
+    instance.on('change', onChange);
+    instance.on('complete', complete);
+
+    await user.click(day(host, '2026-09-08'));
+
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(complete).toHaveBeenCalledTimes(1);
+    // The engine reports each error once.
+    expect(logged).toHaveBeenCalledTimes(2);
+  });
+
   it('stops notifying an unsubscribed handler', async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
@@ -220,9 +252,9 @@ describe('createDatePicker: interaction', () => {
 
   it('applies a preset chip and navigates months', async () => {
     const user = userEvent.setup();
-    const onMonthChange = vi.fn();
+    const onMonthChange = vi.fn<(month: PlainDate) => void>();
     const { instance, host } = mount({ mode: 'range' });
-    instance.on('monthchange', onMonthChange);
+    instance.on('monthchange', ({ month }) => onMonthChange(month));
 
     const chip = host.querySelector<HTMLButtonElement>('[data-preset="1-week"]');
     expect(chip).not.toBeNull();
@@ -236,6 +268,7 @@ describe('createDatePicker: interaction', () => {
 
     expect(within(host).getByRole('grid')).toHaveAttribute('aria-label', 'October 2026');
     expect(onMonthChange).toHaveBeenCalledTimes(1);
+    expect(onMonthChange).toHaveBeenCalledWith(plainDate(2026, 10, 1));
   });
 
   it('previews the pending range while the pointer moves over the grid', async () => {
@@ -288,6 +321,126 @@ describe('createDatePicker: interaction', () => {
     expect(document.activeElement).toBe(day(host, '2026-09-05'));
     expect(day(host, '2026-09-05')).toHaveAttribute('tabindex', '0');
     expect(host.querySelectorAll('.dpng-day[tabindex="0"]')).toHaveLength(1);
+  });
+
+  it('enables Apply for a range that ends on a day the host refuses only as a start', async () => {
+    const user = userEvent.setup();
+    const { instance, host } = mount({
+      mode: 'range',
+      variant: 'modal',
+      showFooter: true,
+      closeOnComplete: false,
+      // No check-in on a Sunday. A check-out on a Sunday is fine.
+      isDateUnavailable: (date, ctx) => ctx.activeField === 'start' && getWeekday(date) === 0,
+    });
+    const apply = host.querySelector<HTMLButtonElement>('[data-action="apply"]');
+    if (!apply) throw new Error('no Apply button rendered');
+    expect(apply).toBeDisabled();
+
+    // 2026-09-04 is a Friday and 2026-09-06 is a Sunday.
+    await user.click(day(host, '2026-09-04'));
+    await user.click(day(host, '2026-09-06'));
+
+    expect(range(instance.getValue())).toBe('2026-09-04..2026-09-06');
+    expect(apply).toBeEnabled();
+    expect(host.querySelector('.dpng-footer__info')).not.toHaveAttribute('data-invalid');
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                              The Apply button                              */
+/* -------------------------------------------------------------------------- */
+
+describe('createDatePicker: the Apply button', () => {
+  interface WithApply {
+    instance: DatePickerInstance;
+    host: HTMLElement;
+    apply: HTMLButtonElement;
+    info: HTMLElement;
+  }
+
+  /** A modal picker with a footer that stays open after a pick. */
+  function mountWithApply(options: VanillaOptions): WithApply {
+    const entry = mount({ variant: 'modal', showFooter: true, closeOnComplete: false, ...options });
+    const apply = entry.host.querySelector<HTMLButtonElement>('[data-action="apply"]');
+    const info = entry.host.querySelector<HTMLElement>('.dpng-footer__info');
+    if (!apply || !info) throw new Error('no footer rendered');
+    return { ...entry, apply, info };
+  }
+
+  const isValid = (instance: DatePickerInstance): boolean =>
+    instance.engine.getSnapshot().validation.valid;
+
+  it('stays disabled for a complete range that fails validation', () => {
+    const { instance, apply, info } = mountWithApply({
+      mode: 'range',
+      minNights: 3,
+      defaultValue: { start: sep(9), end: sep(10) },
+    });
+
+    expect(instance.engine.getSnapshot().isComplete).toBe(true);
+    expect(isValid(instance)).toBe(false);
+    expect(apply).toBeDisabled();
+    expect(info).toHaveAttribute('data-invalid');
+  });
+
+  /** A mode and the range that a click on 2026-09-10 stores in it. */
+  const UNITS: [SelectionMode, string][] = [
+    ['month', '2026-09-01..2026-09-30'],
+    ['quarter', '2026-07-01..2026-09-30'],
+    ['year', '2026-01-01..2026-12-31'],
+  ];
+
+  // One click in these modes stores a whole unit, such as a month. The click is
+  // judged on the clicked day and the verdict on the whole unit. Before the fix a
+  // click the picker had accepted could leave Apply disabled, with no click to
+  // free it.
+  it.each(UNITS)('is enabled for a %s that one click stored', async (mode, stored) => {
+    const user = userEvent.setup();
+    const { instance, host, apply, info } = mountWithApply({ mode, disablePast: true });
+    expect(apply).toBeDisabled();
+
+    // Today is 2026-09-04, so the unit starts before the first day that is allowed.
+    await user.click(day(host, '2026-09-10'));
+
+    expect(range(instance.getValue())).toBe(stored);
+    expect(isValid(instance)).toBe(false);
+    expect(apply).toBeEnabled();
+    // The footer still reports the verdict.
+    expect(info).toHaveAttribute('data-invalid');
+  });
+
+  it('is enabled for a week that one click stored', async () => {
+    const user = userEvent.setup();
+    const { instance, host, apply } = mountWithApply({
+      mode: 'week',
+      firstDayOfWeek: 0,
+      disableWeekends: true,
+    });
+
+    // 2026-09-09 is a Wednesday. Its week starts on a Sunday and ends on a Saturday.
+    await user.click(day(host, '2026-09-09'));
+
+    expect(range(instance.getValue())).toBe('2026-09-06..2026-09-12');
+    expect(isValid(instance)).toBe(false);
+    expect(apply).toBeEnabled();
+  });
+
+  /** A stored selection that holds a date the constraints refuse. */
+  const UNAVAILABLE: [string, VanillaOptions][] = [
+    ['single', { mode: 'single', defaultValue: sep(10) }],
+    ['multiple', { mode: 'multiple', defaultValue: [sep(10), sep(11)] }],
+  ];
+
+  // A stored date that has become unavailable cannot always be clicked away, so
+  // the verdict does not lock the button in these modes.
+  it.each(UNAVAILABLE)('is enabled for an invalid selection in %s mode', (_mode, options) => {
+    const { instance, apply, info } = mountWithApply({ ...options, disabledDates: [sep(10)] });
+
+    expect(instance.engine.getSnapshot().isComplete).toBe(true);
+    expect(isValid(instance)).toBe(false);
+    expect(apply).toBeEnabled();
+    expect(info).toHaveAttribute('data-invalid');
   });
 });
 
@@ -358,6 +511,82 @@ describe('createDatePicker: instance API', () => {
     await user.click(day(host, '2026-09-15'));
 
     expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('calls the callbacks that update() set and still emits its own events', async () => {
+    const user = userEvent.setup();
+    const seen: string[] = [];
+    const { instance, host } = mount({ mode: 'single' });
+    instance.on('change', () => seen.push('change'));
+    instance.on('complete', () => seen.push('complete'));
+    instance.on('monthchange', () => seen.push('monthchange'));
+
+    instance.update({
+      onChange: () => seen.push('onChange'),
+      onComplete: () => seen.push('onComplete'),
+      onMonthChange: () => seen.push('onMonthChange'),
+    });
+    await user.click(day(host, '2026-09-15'));
+    instance.engine.nextMonth();
+
+    expect(seen).toEqual([
+      'onChange',
+      'change',
+      'onComplete',
+      'complete',
+      'onMonthChange',
+      'monthchange',
+    ]);
+  });
+
+  // The engine always holds the callbacks of the binding, so new host callbacks
+  // are not a change of its options.
+  it('does not notify engine subscribers when update() only brings callbacks', () => {
+    const { instance } = mount({ mode: 'single' });
+    const listener = vi.fn();
+    instance.engine.subscribe(listener);
+
+    instance.update({
+      onChange: vi.fn(),
+      onComplete: vi.fn(),
+      onMonthChange: vi.fn(),
+      onInvalidSelection: vi.fn(),
+    });
+
+    expect(listener).not.toHaveBeenCalled();
+
+    // A new value for an option of the engine is still announced.
+    instance.update({ numberOfMonths: 2 });
+
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a refused pick to the onInvalidSelection that update() set last', async () => {
+    const user = userEvent.setup();
+    const first = vi.fn<(date: PlainDate, evaluation: DayEvaluation) => void>();
+    const second = vi.fn<(date: PlainDate, evaluation: DayEvaluation) => void>();
+    const { instance, host } = mount({
+      mode: 'single',
+      disabledDates: [sep(10)],
+      onInvalidSelection: first,
+    });
+
+    await user.click(day(host, '2026-09-10'));
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(first.mock.calls[0]?.[1].reason).toBe('disabled-date');
+
+    instance.update({ onInvalidSelection: second });
+    await user.click(day(host, '2026-09-10'));
+
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
+
+    // A patch that takes the callback away leaves the picker working.
+    instance.update({ onInvalidSelection: undefined });
+    await user.click(day(host, '2026-09-10'));
+
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(instance.getValue()).toBeNull();
   });
 });
 

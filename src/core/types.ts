@@ -136,9 +136,15 @@ export interface DateConstraints {
   minDate?: DateInput;
   /** Latest selectable date (inclusive). */
   maxDate?: DateInput;
-  /** Blocklist. Array of dates/ranges or a predicate. */
+  /**
+   * Blocklist. Array of dates/ranges or a predicate.
+   * A predicate that throws counts the day as disabled.
+   */
   disabledDates?: DateInput[] | DateRangeInput[] | ((date: PlainDate) => boolean);
-  /** Allowlist — when present, ONLY these dates are selectable. */
+  /**
+   * Allowlist. When present, ONLY these dates are selectable.
+   * A predicate that throws counts the day as not allowed.
+   */
   enabledDates?: DateInput[] | DateRangeInput[] | ((date: PlainDate) => boolean);
   /** 0 = Sunday … 6 = Saturday. */
   disabledDaysOfWeek?: readonly number[];
@@ -160,9 +166,17 @@ export interface DateConstraints {
   maxSelections?: number;
   /** When `maxSelections` is hit, replace the oldest pick instead of rejecting. */
   rollingSelection?: boolean;
-  /** Prevent a range from spanning across any blocked date. Default `true`. */
+  /**
+   * Prevent a range from spanning across any blocked date. Default `true`.
+   * While this is on and any day rule is set, a range longer than 10,000 days is
+   * rejected with the reason `max-span`. It is too long to check day by day.
+   */
   preventCrossingBlocked?: boolean;
-  /** Escape hatch — full control, evaluated last. Return `false`/reason to block. */
+  /**
+   * Escape hatch with full control, evaluated last. Return `true`, or a
+   * `DayEvaluation` with `selectable: false`, to block the day. Any other truthy
+   * value blocks it too. A callback that throws blocks the day as well.
+   */
   isDateUnavailable?: (date: PlainDate, ctx: ConstraintContext) => boolean | DayEvaluation;
 }
 
@@ -176,7 +190,12 @@ export interface ConstraintContext {
   readonly today: PlainDate;
   readonly value: SelectionValue;
   readonly activeField: ActiveField;
-  /** Set while a range is half-picked — lets you validate against the pending start. */
+  /**
+   * The start that an end is judged against. While a range is half-picked this is
+   * the pending start. In `range` mode it is also set when a complete range is
+   * judged, for `snapshot.validation` and for presets. The end of that range is
+   * then asked about with its start as `anchor`.
+   */
   readonly anchor: PlainDate | null;
 }
 
@@ -303,7 +322,12 @@ export interface PresetContext {
   readonly focusedDate: PlainDate;
   readonly firstDayOfWeek: number;
   readonly rangeSemantics: RangeSemantics;
-  /** Clamps a candidate value into the configured constraints; returns null if impossible. */
+  /**
+   * Clamps a candidate value into the configured constraints. Returns `null` if that
+   * is impossible. In `range` mode `isDateUnavailable` is asked about each end by
+   * its role, the start as a start pick and the end as an end pick with the start
+   * as its anchor.
+   */
   readonly clamp: (value: SelectionValue) => SelectionValue | null;
 }
 
@@ -445,7 +469,12 @@ export interface ZoomState {
 
 export interface TimeOptions {
   enabled?: boolean;
-  /** Minute step for the minute list. Default `30`. */
+  /**
+   * Minute step for the minute list. Default `30`. A finite number of 1 or more is
+   * used, rounded down to whole minutes. Any other value falls back to `30`. The
+   * React `TimePicker` also falls back to `30` for a step above 60, because its
+   * minute list covers one hour.
+   */
   minuteStep?: number;
   /** Include seconds. Default `false`. */
   withSeconds?: boolean;
@@ -477,6 +506,10 @@ export interface EngineOptions extends DateConstraints {
 
   /**
    * BCP-47 tag, or `'auto'` to read the runtime default. Default `'auto'`.
+   * An underscore is read as a hyphen, so `'en_GB'` gives `'en-GB'`. A value
+   * that is not a well-formed tag, or is longer than 128 characters, also
+   * reads as the runtime default. `snapshot.locale` holds the tag in its
+   * canonical form, so `'en-us'` comes back as `'en-US'`.
    *
    * The `(string & {})` half is what keeps `'auto'` in editor autocomplete —
    * a plain `string | 'auto'` collapses to `string` and the hint is lost.
@@ -520,7 +553,12 @@ export interface EngineOptions extends DateConstraints {
   allowReverseRange?: boolean;
   /** Clicking the selected date clears it. Default `true` for single/multiple. */
   toggleOnReselect?: boolean;
-  /** After both ends are picked, the next click starts a new range. Default `true`. */
+  /**
+   * After both ends are picked, the next click starts a new range. Default `true`.
+   * When `false`, the next click moves the nearer edge. A click that would move it
+   * to a range that breaks `minNights`, `maxNights` or `preventCrossingBlocked`
+   * starts a new range on that day.
+   */
   resetOnComplete?: boolean;
   /** Auto-advance start→end focus in range mode. Default `true`. */
   autoAdvance?: boolean;

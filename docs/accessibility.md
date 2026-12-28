@@ -151,8 +151,8 @@ tabindex.
 
 - Opening moves focus into the calendar, onto the roving-tabindex cell (turn it off with
   `autoFocus: false`).
-- `Tab` and `Shift+Tab` cycle within the panel. The anchoring input counts as inside, so a user can
-  tab back to what they were typing in.
+- `Tab` and `Shift+Tab` cycle within the panel. The anchoring input is outside that cycle, and
+  `Escape` is the way back to what the user was typing in.
 - `Escape` closes the panel **and returns focus to the input**.
 - A click outside closes it, as does completing the selection (`closeOnComplete`, default `true`).
 - Closing removes the panel from the DOM, so nothing focusable is left behind.

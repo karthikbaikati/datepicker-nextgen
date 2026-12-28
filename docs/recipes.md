@@ -288,7 +288,7 @@ export const BirthdayField = () => (
 );
 ```
 
-The year dropdown spans ±12 years around the visible month and is clamped to `minDate`/`maxDate`, so
+The year dropdown spans ±100 years around the visible month, clamped to `minDate`/`maxDate`, so
 `defaultMonth` is what puts the user in the right decade — set it to a plausible birth year rather
 than today.
 
@@ -764,6 +764,10 @@ export function Explained() {
 
 The same reason reaches the cell as `data-disabled` plus `DayInfo.disabledReason`, and the cell's
 `aria-label` gains a state suffix — so a screen-reader user hears it too, without your toast.
+
+`isDateUnavailable` is asked about a finished stay too, each end in its own role, so a stay that
+ends on a Sunday is valid and one that starts on a Sunday (set through `value`, or made by picking
+the later day first) fails `snapshot.validation` with the same message and no toast.
 
 ---
 

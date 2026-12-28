@@ -6,7 +6,39 @@
  * "epoch day" integers, so DST transitions, negative timezone offsets and
  * month-length edge cases can never shift a calendar date.
  */
+import { remember } from './bounded-cache';
 import type { DateInput, DateRange, PlainDate, PlainTime, RangeSemantics } from './types';
+
+/* ---------------------------- prototype guards ---------------------------- */
+
+const hasOwn = Object.prototype.hasOwnProperty;
+
+/**
+ * True when a read of `key` on `value` would be answered by `Object.prototype`
+ * itself. For the field names this library looks for, that only happens after
+ * another script has polluted the prototype, so callers treat the field as
+ * absent. A getter on a class prototype (Luxon, Temporal) sits lower in the
+ * chain and is still honoured.
+ */
+export function fromObjectPrototype(value: object, key: string): boolean {
+  // A clean page is the usual case. It costs one lookup and never touches `value`.
+  if (!hasOwn.call(Object.prototype, key)) return false;
+  let holder: object | null = value;
+  while (holder !== null && holder !== Object.prototype) {
+    if (hasOwn.call(holder, key)) return false;
+    holder = Object.getPrototypeOf(holder) as object | null;
+  }
+  return holder !== null;
+}
+
+/**
+ * Copy `options` onto an object that has no prototype. `Intl` constructors read
+ * each option through the prototype chain, so a plain literal would also hand
+ * them a polluted `Object.prototype.timeZone`, `calendar` or `dateStyle`.
+ */
+export function withoutPrototype<T extends object>(options: T): T {
+  return Object.assign(Object.create(null) as T, options);
+}
 
 /* ------------------------------- construction ------------------------------ */
 
@@ -19,13 +51,21 @@ export function plainDate(year: number, month: number, day: number): PlainDate {
   return fromEpochDay(toEpochDayRaw(Math.trunc(year), Math.trunc(month), Math.trunc(day)));
 }
 
+/**
+ * Shape test for a {@link PlainDate}. The three fields may be own properties or
+ * class getters, but not values that `Object.prototype` supplies. Otherwise a
+ * polluted prototype would turn every object, a `Date` included, into one date.
+ */
 export function isPlainDate(value: unknown): value is PlainDate {
   return (
     typeof value === 'object' &&
     value !== null &&
     typeof (value as PlainDate).year === 'number' &&
     typeof (value as PlainDate).month === 'number' &&
-    typeof (value as PlainDate).day === 'number'
+    typeof (value as PlainDate).day === 'number' &&
+    !fromObjectPrototype(value, 'year') &&
+    !fromObjectPrototype(value, 'month') &&
+    !fromObjectPrototype(value, 'day')
   );
 }
 
@@ -114,6 +154,9 @@ function fromNativeDate(d: Date): PlainDate | null {
  */
 export function toPlainDate(input: DateInput): PlainDate | null {
   if (input == null || input === '') return null;
+  // A `Date` is settled first. Its fields come from its own methods, so nothing
+  // found on a prototype can pass it off as a different date.
+  if (input instanceof Date) return fromNativeDate(input);
   if (isPlainDate(input)) {
     if (
       !Number.isInteger(input.year) ||
@@ -123,7 +166,6 @@ export function toPlainDate(input: DateInput): PlainDate | null {
       return null;
     return inDateRange(plainDate(input.year, input.month, input.day));
   }
-  if (input instanceof Date) return fromNativeDate(input);
   if (typeof input === 'number') {
     if (!Number.isFinite(input)) return null;
     return fromNativeDate(new Date(input));
@@ -346,13 +388,19 @@ export function rangesOverlap(a: DateRange, b: DateRange): boolean {
   return isSameOrBefore(na.start, nb.end) && isSameOrBefore(nb.start, na.end);
 }
 
-/** Inclusive on both ends. Guarded to 10 000 days so a bad range cannot hang the UI. */
+/**
+ * Inclusive on both ends. Guarded to 10 000 days so a bad range cannot hang the
+ * UI, and `step` is read as a whole number of at least 1 so a bad step cannot
+ * either.
+ */
 export function eachDayOfInterval(start: PlainDate, end: PlainDate, step = 1): PlainDate[] {
   const out: PlainDate[] = [];
   const total = Math.abs(diffInDays(start, end));
   if (total > 10_000) return out;
   const direction = isAfter(start, end) ? -1 : 1;
-  for (let i = 0; i <= total; i += step) out.push(addDays(start, i * direction));
+  // Zero, a negative number or a small fraction would never reach `total`.
+  const stride = Number.isFinite(step) && step >= 1 ? Math.trunc(step) : 1;
+  for (let i = 0; i <= total; i += stride) out.push(addDays(start, i * direction));
   return out;
 }
 
@@ -360,20 +408,34 @@ export function eachDayOfInterval(start: PlainDate, end: PlainDate, step = 1): P
 
 const TZ_FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
 
+/**
+ * Most time zone formatters kept at once. A zone name matches in any letter
+ * case, so one zone has thousands of spellings and each would be its own key.
+ */
+export const MAX_TIME_ZONE_FORMATTERS = 128;
+
+/** Longest time zone name looked up. The longest IANA name is 32 characters. */
+const MAX_TIME_ZONE_LENGTH = 64;
+
 /** Today's calendar date in `timeZone` (defaults to the runtime zone). */
 export function today(timeZone?: string): PlainDate {
   const now = new Date();
-  if (!timeZone) return { year: now.getFullYear(), month: now.getMonth() + 1, day: now.getDate() };
+  // Anything but a short string cannot name a zone. It reads as "not provided"
+  // here, so it is never handed to `Intl` and never becomes a cache key.
+  if (typeof timeZone !== 'string' || timeZone === '' || timeZone.length > MAX_TIME_ZONE_LENGTH) {
+    return { year: now.getFullYear(), month: now.getMonth() + 1, day: now.getDate() };
+  }
   try {
     let formatter = TZ_FORMATTER_CACHE.get(timeZone);
     if (!formatter) {
-      formatter = new Intl.DateTimeFormat('en-CA', {
+      const options = withoutPrototype<Intl.DateTimeFormatOptions>({
         timeZone,
         year: 'numeric',
         month: '2-digit',
         day: '2-digit',
       });
-      TZ_FORMATTER_CACHE.set(timeZone, formatter);
+      formatter = new Intl.DateTimeFormat('en-CA', options);
+      remember(TZ_FORMATTER_CACHE, timeZone, formatter, MAX_TIME_ZONE_FORMATTERS);
     }
     return (
       fromISODate(formatter.format(now)) ?? {

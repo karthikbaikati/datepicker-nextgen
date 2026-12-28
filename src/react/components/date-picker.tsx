@@ -37,6 +37,7 @@ import type {
   SelectionValue,
 } from '../../core/types';
 import { DatePickerContext } from '../context';
+import { ownField, ownProps } from '../own-props';
 import { useDatePicker } from '../use-date-picker';
 import type {
   DatePickerProps as DomProps,
@@ -183,6 +184,9 @@ export const DatePicker = forwardRef<HTMLDivElement, DatePickerProps>(function D
   props: DatePickerProps,
   forwardedRef: ForwardedRef<HTMLDivElement>,
 ): ReactNode {
+  // Every prop is read from `own`. The rest object below is an ordinary object
+  // again, so a read on it would go back through the prototype chain.
+  const own = ownProps(props);
   const {
     variant = 'inline',
     size = 'md',
@@ -218,9 +222,9 @@ export const DatePicker = forwardRef<HTMLDivElement, DatePickerProps>(function D
     children,
     onComplete,
     ...engineOptions
-  } = props;
+  } = own;
 
-  const mode = engineOptions.mode ?? 'single';
+  const mode = own.mode ?? 'single';
   const rangeLike = RANGE_MODES.has(mode);
   const isInline = variant === 'inline';
 
@@ -278,11 +282,14 @@ export const DatePicker = forwardRef<HTMLDivElement, DatePickerProps>(function D
   const withHeader = showHeader ?? (rangeLike || title !== undefined);
   const withFields = showFields ?? rangeLike;
   const withBadge = showDurationBadge ?? (rangeLike || mode === 'multiple');
-  const withPresets = showPresets ?? (mode === 'range' || engineOptions.presets !== undefined);
+  const withPresets = showPresets ?? (mode === 'range' || own.presets !== undefined);
   // `showTodayButton` has nowhere to live but the footer, so asking for it
   // mounts one even when auto-apply made the Apply/Cancel row unnecessary.
   const withFooter = showFooter ?? (showTodayButton || !resolvedAutoApply);
-  const withTime = engineOptions.time?.enabled === true;
+  // `own` is a copy of the props only. `time` is still the host's object, so
+  // `enabled` is read from that object itself. A polluted `Object.prototype`
+  // must not turn the time row on for a host that left the field out.
+  const withTime = ownField(own.time, 'enabled') === true;
 
   // State, not a ref: the popover has to re-render once the anchor node
   // exists, otherwise the first open measures against `null`. The same node is
@@ -302,9 +309,9 @@ export const DatePicker = forwardRef<HTMLDivElement, DatePickerProps>(function D
       'data-size': size,
       'data-theme': theme,
       'data-orientation': orientation,
-      'data-week-numbers': engineOptions.showWeekNumbers ? 'true' : undefined,
+      'data-week-numbers': own.showWeekNumbers ? 'true' : undefined,
     }),
-    [engineOptions.showWeekNumbers, orientation, size, theme, variant],
+    [own.showWeekNumbers, orientation, size, theme, variant],
   );
 
   const card = (
@@ -331,7 +338,7 @@ export const DatePicker = forwardRef<HTMLDivElement, DatePickerProps>(function D
         renderMonthCaption={renderMonthCaption}
       />
 
-      {withTime ? <TimePicker time={engineOptions.time} /> : null}
+      {withTime ? <TimePicker time={own.time} /> : null}
 
       {withPresets ? <PresetList showClear={showClear} renderPreset={renderPreset} /> : null}
 

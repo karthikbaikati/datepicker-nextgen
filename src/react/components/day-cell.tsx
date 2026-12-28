@@ -15,7 +15,8 @@ import { memo } from 'react';
 import type { ButtonHTMLAttributes, CSSProperties, ReactElement, ReactNode } from 'react';
 
 import type { DayInfo } from '../../core/types';
-import { dayMetaDots, dayMetaText } from '../use-date-picker';
+import { ownProps } from '../own-props';
+import { dayMetaDots, dayMetaField, dayMetaText } from '../use-date-picker';
 import type { DatePickerProps as DomProps } from '../use-date-picker';
 
 /** Props for {@link DayCell}. */
@@ -48,9 +49,9 @@ function isPlaceholder(day: DayInfo): boolean {
 
 function DayContent({ day }: { day: DayInfo }): ReactElement {
   const meta = day.meta;
-  const note = dayMetaText(meta?.note);
-  const badge = dayMetaText(meta?.badge);
-  const dots = dayMetaDots(meta?.dots);
+  const note = dayMetaText(dayMetaField(meta, 'note'));
+  const badge = dayMetaText(dayMetaField(meta, 'badge'));
+  const dots = dayMetaDots(dayMetaField(meta, 'dots'));
   return (
     <>
       <span className="dpng-day__bg" aria-hidden="true" />
@@ -74,7 +75,7 @@ function DayContent({ day }: { day: DayInfo }): ReactElement {
 }
 
 function DayCellImpl(props: DayCellProps): ReactNode {
-  const { day, getDayProps, renderDay, renderDayContent, className, style } = props;
+  const { day, getDayProps, renderDay, renderDayContent, className, style } = ownProps(props);
 
   if (isPlaceholder(day)) {
     // Not a button: a hidden outside day must not be clickable, focusable or

@@ -78,12 +78,18 @@ Accepted by `createDatePicker()` (core and vanilla), `useDatePicker()`, `<DatePi
 | `today`          | `DateInput`                                   | current date | Override "today" entirely. Freeze this in tests and Storybook.                                                         |
 | `time`           | `TimeOptions`                                 | —            | Enables the time row. See below.                                                                                       |
 
+`locale` takes a well-formed BCP-47 tag of at most 128 characters. An underscore is read as a
+hyphen, so `'en_GB'` gives `'en-GB'`. Any other value, such as a malformed tag, an empty string or
+something that is not a string, reads as `'auto'`. `snapshot.locale` holds the tag in canonical
+form, so `'en-us'` comes back as `'en-US'`. A `timeZone` that is not a string, is empty or is
+longer than 64 characters is ignored, and the runtime zone is used.
+
 `TimeOptions`:
 
 | Field              | Type                  | Default    | Description                                         |
 | ------------------ | --------------------- | ---------- | --------------------------------------------------- |
 | `enabled`          | `boolean`             | `false`    | Turns the time selection on.                        |
-| `minuteStep`       | `number`              | `30`       | Step of the minute list.                            |
+| `minuteStep`       | `number`              | `30`       | Step of the time list, in minutes. See below.       |
 | `withSeconds`      | `boolean`             | `false`    | Include a seconds field.                            |
 | `use12Hours`       | `boolean \| 'locale'` | `'locale'` | Hour cycle.                                         |
 | `defaultStartTime` | `PlainTime`           | —          | Applied when a start date is picked without a time. |
@@ -91,19 +97,24 @@ Accepted by `createDatePicker()` (core and vanilla), `useDatePicker()`, `<DatePi
 | `minTime`          | `PlainTime`           | —          | Times are clamped into `[minTime, maxTime]`.        |
 | `maxTime`          | `PlainTime`           | —          |                                                     |
 
+A `minuteStep` with a fraction is rounded down. A value that is not a finite number of 1 or more
+falls back to `30`. The React `TimePicker` lists the minutes of one hour, so it also falls back to
+`30` for a step above 60. The vanilla time list covers the whole day and takes a longer step, so
+`120` lists a time every two hours.
+
 ### Calendar layout
 
-| Option               | Type                           | Default               | Description                                                                                                                                                                                  |
-| -------------------- | ------------------------------ | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `numberOfMonths`     | `number`                       | `1`                   | Months rendered side by side (or stacked when `orientation="vertical"`). Capped at 24 (`MAX_NUMBER_OF_MONTHS`) — larger values are reduced, not rejected.                                    |
-| `yearRange`          | `number \| { past?, future? }` | `100`                 | How far the year dropdown and the zoomed-out grids reach either side of the visible month. Navigation reach only — never restricts selection. Each side is capped at 1000 (`MAX_YEAR_SPAN`). |
-| `fixedWeeks`         | `boolean`                      | `true`                | Always emit 6 week rows so the calendar never changes height.                                                                                                                                |
-| `showOutsideDays`    | `boolean`                      | `true`                | Render leading/trailing days from neighbouring months. Outside cells are always emitted for grid geometry; this controls whether they are shown.                                             |
-| `selectOutsideDays`  | `boolean`                      | `true`                | Allow clicking those greyed-out days.                                                                                                                                                        |
-| `showWeekNumbers`    | `boolean`                      | `false`               | Leading ISO-8601 week-number column (`role="rowheader"`).                                                                                                                                    |
-| `defaultMonth`       | `DateInput`                    | selection, else today | Month the calendar opens on.                                                                                                                                                                 |
-| `month`              | `DateInput`                    | —                     | Controlled visible month. Pair with `onMonthChange`.                                                                                                                                         |
-| `restrictNavigation` | `boolean`                      | `true`                | Clamp month navigation to `minDate`/`maxDate` — this is what disables the prev/next chevrons.                                                                                                |
+| Option               | Type                           | Default               | Description                                                                                                                                                                  |
+| -------------------- | ------------------------------ | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `numberOfMonths`     | `number`                       | `1`                   | Months rendered side by side (or stacked when `orientation="vertical"`). Capped at 24. Larger values are reduced, not rejected.                                              |
+| `yearRange`          | `number \| { past?, future? }` | `100`                 | How far the year dropdown and the zoomed-out grids reach either side of the visible month. Navigation reach only. It never restricts selection. Each side is capped at 1000. |
+| `fixedWeeks`         | `boolean`                      | `true`                | Always emit 6 week rows so the calendar never changes height.                                                                                                                |
+| `showOutsideDays`    | `boolean`                      | `true`                | Render leading/trailing days from neighbouring months. Outside cells are always emitted for grid geometry; this controls whether they are shown.                             |
+| `selectOutsideDays`  | `boolean`                      | `true`                | Allow clicking those greyed-out days.                                                                                                                                        |
+| `showWeekNumbers`    | `boolean`                      | `false`               | Leading ISO-8601 week-number column (`role="rowheader"`).                                                                                                                    |
+| `defaultMonth`       | `DateInput`                    | selection, else today | Month the calendar opens on.                                                                                                                                                 |
+| `month`              | `DateInput`                    | —                     | Controlled visible month. Pair with `onMonthChange`.                                                                                                                         |
+| `restrictNavigation` | `boolean`                      | `true`                | Clamp month navigation to `minDate`/`maxDate` — this is what disables the prev/next chevrons.                                                                                |
 
 ### Interaction
 
@@ -113,6 +124,9 @@ Accepted by `createDatePicker()` (core and vanilla), `useDatePicker()`, `<DatePi
 | `toggleOnReselect`  | `boolean` | `true`  | Clicking an already-selected date clears it (`single` / `multiple`).        |
 | `resetOnComplete`   | `boolean` | `true`  | After both ends are picked, the next click starts a new range.              |
 | `autoAdvance`       | `boolean` | `true`  | Move the active field from `start` to `end` automatically.                  |
+
+With `resetOnComplete: false` a click on a complete range moves the edge that is nearer to the
+clicked day. When the range would then break a constraint, see [Constraints](#constraints).
 
 ### Content
 
@@ -146,19 +160,49 @@ All of `DateConstraints` is part of `EngineOptions`.
 | `maxNights`              | `number`                                                            | —       | Range: maximum span.                                                                                      |
 | `minSelections`          | `number`                                                            | —       | `multiple`: minimum count before the selection is complete.                                               |
 | `maxSelections`          | `number`                                                            | —       | `multiple`: maximum count.                                                                                |
-| `rollingSelection`       | `boolean`                                                           | `false` | At `maxSelections`, evict the oldest pick instead of rejecting the new one.                               |
+| `rollingSelection`       | `boolean`                                                           | `false` | At `maxSelections`, drop the date furthest from the new pick instead of ignoring the pick.                |
 | `preventCrossingBlocked` | `boolean`                                                           | `true`  | Reject any range whose span crosses a blocked/disabled date, and cap the hover preview at it.             |
 | `isDateUnavailable`      | `(date, ctx: ConstraintContext) => boolean \| DayEvaluation`        | —       | Escape hatch, evaluated **last**. Return `true` (or a `DayEvaluation` with `selectable: false`) to block. |
 
-`minNights` and `maxNights` only restrict the **end** pick — when an anchor exists and the active
-field is `end`. Evaluation order, and therefore the `DisabledReason` you get, is fixed:
+`minNights` and `maxNights` mark days as unavailable only for the **end** pick, which is when an
+anchor exists and the active field is `end`. In `range` mode the engine also checks the range a pick
+would store against `minNights`, `maxNights` and `preventCrossingBlocked`. A pick that would close a
+range that breaks one of them, for example with `autoAdvance: false`, goes to `onInvalidSelection`
+and changes nothing. With `resetOnComplete: false`, a click whose moved edge would break one of them
+starts a new range on that day, if the day can be a start. A pick that names a field, through
+`select(date, { field })` or `parseInput(text, field)`, goes to `onInvalidSelection` instead.
+
+Evaluation order, and therefore the `DisabledReason` you get, is fixed:
 
 `before-min` → `after-max` → `not-in-allowlist` → `disabled-weekday` → `blocked-range` →
-`disabled-date` → `min-nights` → `max-nights` → `crosses-blocked` → `custom`.
+`disabled-date` → `min-nights` → `max-nights` → `max-span` → `crosses-blocked` → `custom`.
+
+`max-span` is the answer for a range longer than 10,000 days while `preventCrossingBlocked` is on
+and at least one of `disabledDates`, `enabledDates`, `disabledDaysOfWeek`, `disableWeekends` or
+`blockedRanges` can reject a day. A range that long is refused without being checked day by day. In
+`range` mode the preview band never reaches more than 10,000 days from the first pick.
+`max-selections` is never the state of a day. It is reported only through `snapshot.validation`, for
+a `multiple` value that holds more dates than `maxSelections`.
+
+With `minSelections` set, a `multiple` selection is complete once it holds that many dates. Until
+then `snapshot.isComplete` and `meta.isComplete` are `false` and `onComplete` does not fire. Without
+`rollingSelection`, a pick past `maxSelections` leaves the selection as it is and is not reported.
+
+A `disabledDates` or `enabledDates` predicate that throws is reported once through `console.error`.
+The day then counts as disabled, or as not on the allowlist. `isDateUnavailable` blocks the day on
+any truthy result that is not an object, on an object whose `selectable` is not truthy, and when it
+throws. A `message` that is not a string is replaced by the default message. `blockedRanges` and
+`disabledDaysOfWeek` are ignored when they are not arrays. A `disabledDates` or `enabledDates` value
+that is neither a function nor an array is ignored too.
 
 `ConstraintContext` passed to `isDateUnavailable` is
 `{ mode, today, value, activeField, anchor }` — the anchor is the half-picked start, so you can
 validate against a pending range.
+
+For a day cell and for a pick, `activeField` and `anchor` describe the next pick.
+`snapshot.validation` and the presets ask about a complete range in `range` mode by role instead:
+the start with `activeField: 'start'` and `anchor: null`, and the end with `activeField: 'end'` and
+the start as `anchor`.
 
 ## `<DatePicker>` and the React components
 
@@ -166,30 +210,47 @@ validate against a pending range.
 provides the picker context to its children. The other components are presentational consumers of
 `useDatePickerContext()`; they take `className` and `style` and forward refs where sensible.
 
-| Presentational prop | Type                                          | Default                        | Effect                                                                     |
-| ------------------- | --------------------------------------------- | ------------------------------ | -------------------------------------------------------------------------- |
-| `className`         | `string`                                      | —                              | Merged onto the `.dpng` root.                                              |
-| `theme`             | `string`                                      | —                              | Sets `data-theme`. Pairs with the theme stylesheets.                       |
-| `size`              | `'sm' \| 'md' \| 'lg'`                        | `'md'`                         | Sets `data-size`; scales `--dpng-cell-size` and `--dpng-font-size`.        |
-| `variant`           | `'inline' \| 'popover' \| 'modal' \| 'sheet'` | `'inline'`                     | Sets `data-variant`.                                                       |
-| `orientation`       | `'horizontal' \| 'vertical'`                  | `'horizontal'`                 | Sets `data-orientation`. Vertical stacks months into one scrolling column. |
-| `title`             | `string`                                      | `labels.title`                 | Header title.                                                              |
-| `showHeader`        | `boolean`                                     | `true`                         | Title row with the duration badge.                                         |
-| `showDurationBadge` | `boolean`                                     | `true`                         | The `21 nights` pill.                                                      |
-| `showFields`        | `boolean`                                     | `true`                         | Check-in / check-out summary fields.                                       |
-| `showNav`           | `boolean`                                     | `true`                         | Month navigation row.                                                      |
-| `showMonthCaptions` | `boolean`                                     | `true` when >1 month           | Per-month captions.                                                        |
-| `showNavSelects`    | `boolean`                                     | `false`                        | Month + year `<select>`s in the nav row.                                   |
-| `showWeekdays`      | `boolean`                                     | `true`                         | Weekday header row.                                                        |
-| `showPresets`       | `boolean`                                     | `true` when presets resolve    | Preset chip row.                                                           |
-| `showClear`         | `boolean`                                     | `true`                         | Trailing `Clear` action in the preset row.                                 |
-| `showFooter`        | `boolean`                                     | `false`                        | Footer row.                                                                |
-| `showTodayButton`   | `boolean`                                     | `true` when the footer shows   | `Today` action.                                                            |
-| `showApplyButton`   | `boolean`                                     | `true` for non-inline variants | `Apply` action.                                                            |
-| `showCancelButton`  | `boolean`                                     | `true` for non-inline variants | `Cancel` action (restores the value the panel opened with).                |
-| `showTime`          | `boolean`                                     | `true` when `time.enabled`     | Time selects.                                                              |
-| `showLiveRegion`    | `boolean`                                     | `true`                         | The visually hidden `aria-live` region.                                    |
-| `children`          | `ReactNode`                                   | —                              | Replaces the default arrangement with your own composition.                |
+| Presentational prop  | Type                                           | Default                                                   | Effect                                                                                       |
+| -------------------- | ---------------------------------------------- | --------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `className`          | `string`                                       |                                                           | Merged onto the `.dpng` root.                                                                |
+| `style`              | `CSSProperties`                                |                                                           | Merged onto the `.dpng` root.                                                                |
+| `theme`              | `string`                                       |                                                           | Sets `data-theme`. Pairs with the theme stylesheets.                                         |
+| `size`               | `'sm' \| 'md' \| 'lg'`                         | `'md'`                                                    | Sets `data-size`, which scales `--dpng-cell-size` and `--dpng-font-size`.                    |
+| `variant`            | `'inline' \| 'popover' \| 'modal' \| 'sheet'`  | `'inline'`                                                | Sets `data-variant`.                                                                         |
+| `orientation`        | `'horizontal' \| 'vertical'`                   | `'horizontal'`                                            | Sets `data-orientation`. Vertical stacks months into one scrolling column.                   |
+| `title`              | `ReactNode`                                    | `labels.title`                                            | Header title.                                                                                |
+| `showHeader`         | `boolean`                                      | `true` in range-like modes or with a `title`              | Title row with the duration badge.                                                           |
+| `showDurationBadge`  | `boolean`                                      | `true` in range-like modes and `multiple`                 | The `21 nights` pill in the header.                                                          |
+| `showFields`         | `boolean`                                      | `true` in range-like modes                                | Check-in / check-out summary fields.                                                         |
+| `showNav`            | `boolean`                                      | `true`                                                    | Month navigation row.                                                                        |
+| `monthCaptionLayout` | `'label' \| 'dropdown'`                        | `'label'`                                                 | `'dropdown'` swaps the nav caption for month and year `<select>`s.                           |
+| `showPresets`        | `boolean`                                      | `true` in `range` mode or with `presets`                  | Preset chip row.                                                                             |
+| `showClear`          | `boolean`                                      | `true`                                                    | The `Clear` action. It sits in the preset row, or in the footer when there is no preset row. |
+| `showFooter`         | `boolean`                                      | `true` when `autoApply` is off or `showTodayButton` is on | Footer row.                                                                                  |
+| `showTodayButton`    | `boolean`                                      | `false`                                                   | `Today` action in the footer.                                                                |
+| `autoApply`          | `boolean`                                      | `true`, except for `modal` and `sheet`                    | When off, the footer shows `Apply`, and `Cancel` for a non-inline variant.                   |
+| `closeOnComplete`    | `boolean`                                      | `true` for a non-inline variant with `autoApply`          | Close a non-inline picker once the selection is complete.                                    |
+| `open`               | `boolean`                                      |                                                           | Controlled open state of a non-inline variant.                                               |
+| `defaultOpen`        | `boolean`                                      | `false`                                                   | Uncontrolled initial open state.                                                             |
+| `onOpenChange`       | `(open: boolean) => void`                      |                                                           | Called when the picker opens or closes.                                                      |
+| `trigger`            | `ReactNode`                                    | a summary button                                          | The element that opens a non-inline picker.                                                  |
+| `placement`          | `PopoverPlacement`                             | `'bottom-start'`                                          | Preferred popover placement. It flips when it does not fit.                                  |
+| `portalContainer`    | `Element \| DocumentFragment \| null`          | `document.body`                                           | Where a non-inline picker is portalled.                                                      |
+| `renderDay`          | `(day: DayInfo, props) => ReactNode`           |                                                           | Replaces the whole day cell. `props` are the built DOM props to spread.                      |
+| `renderDayContent`   | `(day: DayInfo) => ReactNode`                  |                                                           | Replaces the contents of the day button and keeps its behaviour.                             |
+| `renderHeader`       | `(picker: UseDatePickerReturn) => ReactNode`   |                                                           | Replaces the header row.                                                                     |
+| `renderFooter`       | `(picker: UseDatePickerReturn) => ReactNode`   |                                                           | Replaces the footer row.                                                                     |
+| `renderPreset`       | `(preset: ResolvedPreset, props) => ReactNode` |                                                           | Replaces a preset chip.                                                                      |
+| `renderMonthCaption` | `(month: MonthInfo) => ReactNode`              |                                                           | Replaces a month caption.                                                                    |
+| `footerContent`      | `ReactNode`                                    | `snapshot.summary`                                        | Content of the footer info region.                                                           |
+| `children`           | `ReactNode`                                    |                                                           | Rendered inside the card, after everything else.                                             |
+
+The time row shows when `time.enabled` is `true`. `Cancel` restores the value the panel opened
+with. `Apply` stays disabled until the selection is complete. In `range` mode it also stays disabled
+while `snapshot.validation.valid` is `false`, and the footer then shows
+`snapshot.validation.message` in place of the summary. `footerContent` wins over both texts. In
+`single`, `multiple`, `week`, `month`, `quarter` and `year` mode `Apply` waits only for a complete
+selection.
 
 ### Component list
 
@@ -201,11 +262,12 @@ provides the picker context to its children. The other components are presentati
 | `DayCell`       | A single day button with every state class, data attribute and ARIA flag.         |
 | `WeekdayRow`    | The `M T W T F S S` header row.                                                   |
 | `CalendarNav`   | Month caption, prev/next chevrons, optional month/year selects.                   |
+| `CalendarZoom`  | The grid of months, years or decades shown when `view` is not `'day'`.            |
 | `DateFields`    | The check-in / check-out summary fields with the active underline.                |
 | `DurationBadge` | The `21 nights` pill.                                                             |
 | `PresetList`    | The preset chip row plus the `Clear` action.                                      |
 | `PickerFooter`  | Footer with `Today` / `Cancel` / `Apply`.                                         |
-| `DateInput`     | A masked, locale-aware text input bound to one field.                             |
+| `DateInput`     | A free-text, locale-aware date input bound to one field.                          |
 | `TimePicker`    | The time selects.                                                                 |
 | `Popover`       | The floating panel, backdrop and focus trap used by the non-inline variants.      |
 
@@ -234,7 +296,7 @@ import { DatePickerProvider, useDatePickerContext } from 'datepicker-nextgen';
 ```ts
 function useDatePicker(options?: UseDatePickerOptions): UseDatePickerReturn;
 
-interface UseDatePickerOptions extends EngineOptions {}
+type UseDatePickerOptions = EngineOptions;
 ```
 
 Creates exactly one engine for the component's lifetime, mirrors it through
@@ -250,7 +312,7 @@ StrictMode-safe). Returns:
 
 `DatePickerActions` mirrors the engine: `select`, `clear`, `applyPreset`, `goToMonth`, `nextMonth`,
 `previousMonth`, `goToToday`, `setActiveField`, `setView`, `focusDate`, `hover`, `setValue`,
-`setTime`, `parseInput`.
+`setTime`, `parseInput`. `zoomOut` and `zoomIn` are not among them. Call those on `engine`.
 
 Callbacks (`onChange` and friends) are installed once as stable forwarders, so an inline arrow
 function never causes a resync. All other options are diffed key by key against the previous render.
@@ -281,10 +343,10 @@ getInputProps(field: 'start' | 'end', props?): Record<string, unknown>;
 | `getGridProps`                                | `className="dpng-grid"`, `role="grid"`, `aria-label` (the month label), `aria-multiselectable` in `multiple` mode, `data-month`, a stable `id`.                                                                                                                                                                                                    |
 | `getDayProps`                                 | `type="button"`, `role="gridcell"`, `id`, the full state class string, `tabIndex`, `aria-disabled` / `aria-selected` / `aria-current` / `aria-label`, `title` and `style` from `dayMeta`, every `data-*` state flag, and `onClick` / `onMouseEnter` / `onFocus`. **Not** `disabled` — unavailable days must stay reachable by the roving tabindex. |
 | `getPreviousMonthProps` / `getNextMonthProps` | `type="button"`, nav classes, `aria-label` from `labels`, `disabled` from `canGoPrevious` / `canGoNext`, `data-direction`, `onClick`.                                                                                                                                                                                                              |
-| `getPresetProps`                              | `type="button"`, `dpng-preset` + `--active` / `--disabled`, `aria-pressed`, `disabled`, `title` (the resolved hint), `data-preset`, `data-active`, `data-disabled`, `onClick`.                                                                                                                                                                     |
+| `getPresetProps`                              | `type="button"`, `dpng-preset` + `--active` / `--disabled`, `dir="auto"`, `aria-pressed`, `disabled`, `title` (the resolved hint, or the preset's own `hint`, when it is text), `data-preset`, `data-active`, `data-disabled`, `onClick`.                                                                                                          |
 | `getClearProps`                               | `type="button"`, `dpng-button dpng-button--ghost`, `aria-label`, `disabled` from `canClear`, `data-action="clear"`, `onClick`.                                                                                                                                                                                                                     |
 | `getFieldProps`                               | `type="button"`, `dpng-field` + `--active` / `--filled` / `--invalid`, `aria-pressed`, `aria-label`, `data-field` / `data-active` / `data-filled` / `data-invalid`, `onClick` that sets the active field.                                                                                                                                          |
-| `getInputProps`                               | A controlled text input: `value` (a locale-formatted date, or the user's uncommitted draft), `placeholder` from the locale, `inputMode="numeric"`, `aria-invalid`, and `onChange` / `onBlur` / `onKeyDown`. Enter commits, Escape reverts the draft, and key events are stopped so the calendar's shortcuts do not eat typing.                     |
+| `getInputProps`                               | A controlled text input: `value` (a locale-formatted date, or the user's uncommitted draft), `placeholder` from the locale, `inputMode="numeric"`, `aria-invalid`, and `onChange` / `onBlur` / `onKeyDown`. Enter commits, Escape reverts the draft, and key events other than `Tab` are stopped so the calendar's shortcuts do not eat typing.    |
 
 Day `data-*` flags, all present-or-absent with the value `"true"`: `data-today`, `data-selected`,
 `data-range-start`, `data-range-end`, `data-in-range`, `data-preview`, `data-preview-start`,
@@ -304,9 +366,9 @@ const engine = createDatePicker(options?: EngineOptions): DatePickerEngineApi;
 | ----------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `getSnapshot`                 | `() => CalendarSnapshot`                                         | Memoized; the same reference is returned until state or options change, which is what `useSyncExternalStore` requires.                                                                                       |
 | `subscribe`                   | `(listener: () => void) => () => void`                           | Called synchronously after each mutation. Returns an unsubscribe.                                                                                                                                            |
-| `setOptions`                  | `(options: Partial<EngineOptions>) => void`                      | Shallow-merged.                                                                                                                                                                                              |
+| `setOptions`                  | `(options: Partial<EngineOptions>) => void`                      | Shallow-merged. If the new options cannot be resolved and the call throws, the previous options stay in force.                                                                                               |
 | `getOptions`                  | `() => Required<Pick<EngineOptions, 'mode'>> & EngineOptions`    |                                                                                                                                                                                                              |
-| `select`                      | `(date: DateInput, opts?: { field?: ActiveField }) => void`      | Runs constraints first; a rejection calls `onInvalidSelection` and changes nothing.                                                                                                                          |
+| `select`                      | `(date: DateInput, opts?: { field?: ActiveField }) => void`      | Runs constraints first. A rejection calls `onInvalidSelection` and changes nothing. A `field` that is not `'start'` or `'end'` is ignored.                                                                   |
 | `hover`                       | `(date: DateInput \| null) => void`                              | Drives the range preview.                                                                                                                                                                                    |
 | `focusDate`                   | `(date: DateInput, opts?: { scrollIntoView?: boolean }) => void` | Moves the roving focus; pulls the view along unless `scrollIntoView: false`.                                                                                                                                 |
 | `moveFocus`                   | `(step: FocusStep) => void`                                      |                                                                                                                                                                                                              |
@@ -315,14 +377,26 @@ const engine = createDatePicker(options?: EngineOptions): DatePickerEngineApi;
 | `getValue`                    | `<T = SelectionValue>() => T`                                    | Projected through `valueAdapter` and the mode.                                                                                                                                                               |
 | `applyPreset`                 | `(presetId: string) => void`                                     |                                                                                                                                                                                                              |
 | `setActiveField`              | `(field: 'start' \| 'end') => void`                              |                                                                                                                                                                                                              |
-| `setView`                     | `(view: 'day' \| 'month' \| 'year') => void`                     |                                                                                                                                                                                                              |
+| `setView`                     | `(view: CalendarView) => void`                                   | `'day'`, `'month'`, `'year'` or `'decade'`. Any other value is ignored.                                                                                                                                      |
+| `zoomOut`                     | `() => void`                                                     | Steps out one level, from `day` to `month` to `year` to `decade`. Does nothing at `decade`.                                                                                                                  |
+| `zoomIn`                      | `(date?: DateInput) => void`                                     | Steps in one level and moves the view to `date` when one is given. Does nothing at `day`.                                                                                                                    |
 | `goToMonth`                   | `(date: DateInput) => void`                                      |                                                                                                                                                                                                              |
 | `nextMonth` / `previousMonth` | `(count?: number) => void`                                       | Default `1`.                                                                                                                                                                                                 |
 | `goToToday`                   | `() => void`                                                     | Clamped into `minDate`/`maxDate`.                                                                                                                                                                            |
-| `setTime`                     | `(field: ActiveField, time: PlainTime \| null) => void`          | Clamped into `time.minTime`/`maxTime`.                                                                                                                                                                       |
+| `setTime`                     | `(field: ActiveField, time: PlainTime \| null) => void`          | Clamped into `time.minTime`/`maxTime`. The engine never freezes or changes the object you pass.                                                                                                              |
 | `parseInput`                  | `(text: string, field?: ActiveField) => boolean`                 | Routes parsed text through the normal selection path, so typed dates obey the same constraints as clicked ones. In a range mode with no `field`, parses both halves.                                         |
 | `handleKeyDown`               | `(event: KeyboardLike) => boolean`                               | Returns `true` when it handled the key (and calls `preventDefault` if present). Escape returns `true` without changing state — the core has no open/closed concept, so the binding acts on the return value. |
 | `destroy`                     | `() => void`                                                     | Drops listeners and caches; the engine is inert afterwards.                                                                                                                                                  |
+
+In `week`, `month`, `quarter` and `year` mode `parseInput` reads text that names two days of one
+unit, such as the text an attached input shows for a week, as that unit. The first of the two days
+has to be a day that can be picked.
+
+Text that names the selected date, both ends of the selected range or the selected week, month,
+quarter or year keeps it, whatever `toggleOnReselect` says. In `range` mode text with one date and
+no `field` starts a new range on that date, also when it is the start of the selected range. With
+`autoAdvance: false` it closes a range that has only a start, as a click does. In `multiple` mode a
+typed date toggles as a click does.
 
 `KeyboardLike` is a structural type (`{ key, shiftKey?, metaKey?, ctrlKey?, altKey?, preventDefault?, stopPropagation? }`)
 so the core never depends on the DOM. A React `KeyboardEvent` satisfies it as is.
@@ -337,8 +411,9 @@ Everything a renderer needs, recomputed once per state change.
 | Field           | Type                                                                                 | Description                                                                 |
 | --------------- | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
 | `mode`          | `SelectionMode`                                                                      |                                                                             |
-| `view`          | `'day' \| 'month' \| 'year'`                                                         | Current picker view.                                                        |
-| `locale`        | `string`                                                                             | The resolved BCP-47 tag (never `'auto'`).                                   |
+| `view`          | `'day' \| 'month' \| 'year' \| 'decade'`                                             | Current picker view.                                                        |
+| `zoom`          | `ZoomState`                                                                          | The zoomed-out grid for `view`. See below.                                  |
+| `locale`        | `string`                                                                             | The resolved BCP-47 tag in canonical form (never `'auto'`).                 |
 | `direction`     | `'ltr' \| 'rtl'`                                                                     | Derived from the locale; put it on `dir`.                                   |
 | `today`         | `PlainDate`                                                                          | As resolved by `today` / `timeZone`.                                        |
 | `months`        | `readonly MonthInfo[]`                                                               | One per visible month.                                                      |
@@ -349,7 +424,7 @@ Everything a renderer needs, recomputed once per state change.
 | `activeField`   | `'start' \| 'end'`                                                                   | Which half the next click fills.                                            |
 | `anchor`        | `PlainDate \| null`                                                                  | The half-picked start, or `null`.                                           |
 | `isSelecting`   | `boolean`                                                                            | A range is mid-pick.                                                        |
-| `isComplete`    | `boolean`                                                                            |                                                                             |
+| `isComplete`    | `boolean`                                                                            | In `multiple` mode this waits for `minSelections` dates.                    |
 | `isEmpty`       | `boolean`                                                                            |                                                                             |
 | `duration`      | `number`                                                                             | Nights or days in the range; count of dates in `multiple`.                  |
 | `durationLabel` | `string`                                                                             | e.g. `"21 nights"`.                                                         |
@@ -363,8 +438,46 @@ Everything a renderer needs, recomputed once per state change.
 | `years`         | `readonly { year: number; label: string; disabled: boolean; isCurrent: boolean }[]`  | For the year view / dropdown.                                               |
 | `monthOptions`  | `readonly { month: number; label: string; disabled: boolean; isCurrent: boolean }[]` |                                                                             |
 | `labels`        | `Labels`                                                                             | Fully resolved.                                                             |
-| `validation`    | `{ valid: boolean; reason?: DisabledReason; message?: string }`                      | Verdict on the current selection (min/max nights, crossing a blocked date). |
+| `validation`    | `{ valid: boolean; reason?: DisabledReason; message?: string }`                      | Verdict on the current selection in any mode (day rules, span, date count). |
 | `announcement`  | `string`                                                                             | Live-region text for assistive tech.                                        |
+
+`zoom` is `{ level, label, canZoomOut, canZoomIn, cells }`. `cells` is empty at the `day` level.
+At the other levels it holds one `ZoomCell` per month, year or decade: `{ key, label, date,
+isCurrent, isSelected, disabled, tabIndex, ariaLabel }`.
+
+`validation` is the verdict on the stored selection in every mode, however the value arrived. A
+`value`, a `defaultValue` or a `setValue()` call does not go through the checks a pick goes
+through, so this is where a value that breaks a rule is reported. A picked date or date list is
+judged as well, so one that becomes unavailable after the pick is reported too. A complete range
+answers to the day rules and `isDateUnavailable` on both ends, then to `minNights`, `maxNights`, the
+10,000 day limit and the crossing check. In `range` mode `isDateUnavailable` is asked about the
+start as a start pick and about the end as an end pick from that start, whichever field is active.
+In the `week`, `month`, `quarter` and `year` modes it is asked about both ends under the context of
+the next pick. A range with one end answers only to the day rules and `isDateUnavailable` for that
+end, so a half-picked range is never reported as too short. A single date or a date list fails on
+its first unavailable date. In `multiple` mode a list longer than `maxSelections` fails with
+`max-selections`.
+
+In `week`, `month`, `quarter` and `year` mode a click is judged on the clicked day. The verdict
+judges the first day and the last day of the unit, and the days between them while
+`preventCrossingBlocked` is on. A unit that a bound or a day rule cuts into is therefore reported as
+not valid although the click was accepted. `Apply` does not wait for the verdict in those modes.
+
+While `valid` is `false`, both bindings flag the end field as invalid where one is drawn. In `range`
+mode they also keep the `Apply` button disabled. In every other mode `Apply` waits only for a
+complete selection. The vanilla footer shows `message` in every mode, and the React footer shows it
+in `range` mode.
+
+In `multiple` mode a list of up to 100 dates is judged each time the snapshot is rebuilt, which
+happens after every change of state or options. A longer list keeps its verdict until the list, a
+constraint option or the active field changes. When the answers of `isDateUnavailable` or of a
+`disabledDates` function change on their own, pass a new function so that a long list is judged
+again.
+
+The `SelectionValue` in `snapshot.value` and in the `onChange` and `onComplete` arguments is
+frozen, along with its dates and times. With the default adapter the dates that `getValue()`
+returns are the same frozen objects. A write to one throws a `TypeError` in strict mode, so copy
+before you sort or edit. The engine never freezes a value, a date or a time object you pass in.
 
 ## MonthInfo, WeekInfo, WeekdayInfo
 
@@ -454,17 +567,17 @@ import {
 } from 'datepicker-nextgen/core';
 ```
 
-| Export                  | Signature                                                                                                   | Purpose                                                                           |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `resolveConstraints`    | `(options: DateConstraints & { rangeSemantics?: RangeSemantics }, today: PlainDate) => ResolvedConstraints` | Compile options into fast predicates once.                                        |
-| `evaluateDate`          | `(date, c: ResolvedConstraints, ctx: ConstraintContext) => DayEvaluation`                                   | Full evaluation, including range-relative rules.                                  |
-| `isSelectable`          | `(date, c, ctx) => boolean`                                                                                 | Cheap boolean form.                                                               |
-| `evaluateRange`         | `(range: DateRange, c, ctx) => DayEvaluation`                                                               | Validates a complete range: span bounds and no blocked date inside.               |
-| `findSelectable`        | `(from, c, ctx, direction: 1 \| -1) => PlainDate \| null`                                                   | Nearest selectable date, walking at most 366 steps.                               |
-| `nextBlockedAfter`      | `(from, c, limit = 366) => PlainDate \| null`                                                               | First unavailable date strictly after `from`. Caps hover previews.                |
-| `previousBlockedBefore` | `(from, c, limit = 366) => PlainDate \| null`                                                               | Mirror, walking backwards.                                                        |
-| `clampSelection`        | `(value: SelectionValue, c, ctx) => SelectionValue \| null`                                                 | Force a value inside the constraints, or `null` when impossible. Used by presets. |
-| `alwaysSelectable`      | `ResolvedConstraints`                                                                                       | Permissive frozen default.                                                        |
+| Export                  | Signature                                                                                                 | Purpose                                                                           |
+| ----------------------- | --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `resolveConstraints`    | `(input: DateConstraints & { rangeSemantics?: RangeSemantics }, today: PlainDate) => ResolvedConstraints` | Compile options into fast predicates once.                                        |
+| `evaluateDate`          | `(date, c: ResolvedConstraints, ctx: ConstraintContext) => DayEvaluation`                                 | Full evaluation, including range-relative rules.                                  |
+| `isSelectable`          | `(date, c, ctx) => boolean`                                                                               | Cheap boolean form.                                                               |
+| `evaluateRange`         | `(range: DateRange, c, ctx) => DayEvaluation`                                                             | Validates a complete range: both ends, span bounds and no blocked date inside.    |
+| `findSelectable`        | `(from, c, ctx, direction: 1 \| -1) => PlainDate \| null`                                                 | Nearest selectable date, walking at most 366 steps.                               |
+| `nextBlockedAfter`      | `(from, c, limit = 366) => PlainDate \| null`                                                             | First unavailable date strictly after `from`. Caps hover previews.                |
+| `previousBlockedBefore` | `(from, c, limit = 366) => PlainDate \| null`                                                             | Mirror, walking backwards.                                                        |
+| `clampSelection`        | `(value: SelectionValue, c, ctx) => SelectionValue \| null`                                               | Force a value inside the constraints, or `null` when impossible. Used by presets. |
+| `alwaysSelectable`      | `ResolvedConstraints`                                                                                     | Permissive frozen default.                                                        |
 
 `ResolvedConstraints` exposes `minDate`, `maxDate`, `isDisabled`, `isAllowed`, `blockedRanges`,
 `disabledDaysOfWeek`, `minNights`, `maxNights`, `minSelections`, `maxSelections`,
@@ -474,6 +587,20 @@ import {
 > block/allow lists) — never `minNights`/`maxNights` (properties of a span, not a day) and never
 > `isDateUnavailable` (which needs a context describing a pick). If you want a predicate to cap
 > hover previews, put it in `disabledDates`, not in `isDateUnavailable`.
+>
+> A walk that has to check a day rule looks at no more than 10,000 days, whatever the `limit`. Past
+> that many days `null` means the days were not looked at. With only `minDate` and `maxDate` set
+> there is no walk, so this limit does not apply and only `limit` counts.
+
+`evaluateDate` and `evaluateRange` answer `max-span` for a span longer than 10,000 days whose days
+would have to be read for the crossing check. `clampSelection` works within the same limit. With
+`preventCrossingBlocked` on and a day rule to check, it cuts a range to at most 10,000 days from
+its start. With crossing allowed, it returns `null` when the range end and the 10,000 days before
+it are all unavailable.
+
+`evaluateRange` and `clampSelection` put every date to `isDateUnavailable` under the `ctx` you pass.
+Only the engine reads a stored range by role, as described for `validation` under
+[CalendarSnapshot](#calendarsnapshot).
 
 ## Presets
 
@@ -564,7 +691,7 @@ tapping _1 week_ after choosing a check-in extends from that check-in.
 
 | Function                | Signature                                                                                   | Notes                                                                                                                |
 | ----------------------- | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `getPreset`             | `(id: string) => DatePreset \| undefined`                                                   |                                                                                                                      |
+| `getPreset`             | `(id: string) => DatePreset \| undefined`                                                   | Built-in ids only. Any other value, a non-string included, gives `undefined`.                                        |
 | `normalizePresets`      | `(input?: readonly (DatePreset \| string)[]) => DatePreset[]`                               | Accepts presets, built-in ids or a mix. Unknown ids, malformed entries and duplicates are dropped.                   |
 | `resolvePresets`        | `(presets, ctx: PresetContext, value: SelectionValue, locale?: string) => ResolvedPreset[]` | One `getValue` per preset per snapshot. A preset that throws disables its own chip instead of breaking the calendar. |
 | `normalizePresetResult` | `(result, mode) => SelectionValue \| null`                                                  | Coerces any `getValue` return shape into a `SelectionValue`.                                                         |
@@ -597,6 +724,11 @@ what makes presets testable and timezone-safe. Return `null` to disable the chip
 `ResolvedPreset` adds `disabled`, `resolvedHint` (a localized preview of the value it would produce)
 and a bound `isActive`.
 
+Both bindings write `label` and the hint as text. A `label` that is not a string or a finite number
+shows the preset `id` instead. A hint that is not a string or a finite number is left out. The
+vanilla chip prints the hint. In React it is the `title` of the chip, and `PresetList` also prints
+it with `showHints`.
+
 ## Selection
 
 Pure state transitions, exported so you can reuse them outside the engine.
@@ -606,7 +738,7 @@ Pure state transitions, exported so you can reuse them outside the engine.
 | `emptySelection`      | `() => SelectionValue`                                       |
 | `normalizeValueInput` | `(input: ValueInput, mode: SelectionMode) => SelectionValue` |
 | `isSelectionEmpty`    | `(value: SelectionValue) => boolean`                         |
-| `isSelectionComplete` | `(value: SelectionValue, mode: SelectionMode) => boolean`    |
+| `isSelectionComplete` | `(value, mode, minSelections?: number \| null) => boolean`   |
 | `selectionEquals`     | `(a: SelectionValue, b: SelectionValue) => boolean`          |
 | `selectionDuration`   | `(value, mode, semantics: RangeSemantics) => number`         |
 | `selectionDates`      | `(value, mode) => PlainDate[]`                               |
@@ -615,10 +747,16 @@ Pure state transitions, exported so you can reuse them outside the engine.
 | `unitRangeFor`        | `(date, mode, firstDayOfWeek) => DateRange`                  |
 | `withTimes`           | `(value, times) => SelectionValue`                           |
 
+`isSelectionComplete` takes an optional third argument, `minSelections`. In `multiple` mode the
+value is complete once it holds that many dates. When it is left out, is `null` or is not above 1,
+one date is enough.
+
 `SelectionRequest` is `{ mode, value, date, activeField, anchor, firstDayOfWeek, options }` where
 `options` is `{ allowReverseRange, toggleOnReselect, resetOnComplete, autoAdvance, maxSelections,
-rollingSelection, rangeSemantics }`. `SelectionResult` is `{ value, reason, isComplete, activeField,
-anchor, changed }`. Constraint checks happen in the engine _before_ `applySelection`.
+minSelections?, rollingSelection, rangeSemantics }`. `SelectionResult` is `{ value, reason,
+isComplete, activeField, anchor, changed }`. `applySelection` does not check a day against the
+constraints. The engine checks the picked day before it calls `applySelection`. In `range` mode it
+then checks the range that comes back against the span rules before it stores it.
 
 ## Keyboard
 
@@ -635,17 +773,24 @@ bubble" — the picker never swallows keys it does not own. See
 
 ## Calendar builder
 
-| Export              | Signature                                                                      |
-| ------------------- | ------------------------------------------------------------------------------ |
-| `buildMonths`       | `(input: BuildCalendarInput) => MonthInfo[]`                                   |
-| `buildWeekdays`     | `(locale, firstDayOfWeek, weekendDays) => WeekdayInfo[]`                       |
-| `buildYearOptions`  | `(view, min, max, locale, formatters, span = 12) => CalendarSnapshot['years']` |
-| `buildMonthOptions` | `(view, min, max, locale, formatters) => CalendarSnapshot['monthOptions']`     |
+| Export              | Signature                                                                       |
+| ------------------- | ------------------------------------------------------------------------------- |
+| `buildMonths`       | `(input: BuildCalendarInput) => MonthInfo[]`                                    |
+| `buildWeekdays`     | `(locale, firstDayOfWeek, weekendDays) => WeekdayInfo[]`                        |
+| `buildYearOptions`  | `(view, min, max, locale, formatters, span = 100) => CalendarSnapshot['years']` |
+| `buildMonthOptions` | `(view, min, max, locale, formatters) => CalendarSnapshot['monthOptions']`      |
+| `resolveYearSpan`   | `(span: YearSpan \| undefined) => { past: number; future: number }`             |
+| `buildZoom`         | `(input: BuildZoomInput) => ZoomState`                                          |
+| `EMPTY_ZOOM`        | `ZoomState`                                                                     |
 
 `BuildCalendarInput`: `{ viewMonth, numberOfMonths, locale, firstDayOfWeek, weekendDays, fixedWeeks,
 showOutsideDays, showWeekNumbers, formatters, today, mode, value, previewRange, focusedDate,
 hoveredDate, evaluate, dayMeta?, labels }`. Exactly one day across all built months gets
 `tabIndex: 0`; if `focusedDate` is not among them, the first day of the first month gets it.
+
+`YearSpan` is `number | { past?: number; future?: number }`, the type of the `yearRange` option.
+`BuildZoomInput`: `{ level, viewMonth, today, value, mode, minDate, maxDate, locale, formatters }`.
+`buildZoom` returns `EMPTY_ZOOM`, the frozen state of the `day` level, when `level` is `'day'`.
 
 ## Parsing
 
@@ -707,6 +852,10 @@ Helpers: `defaultFormatters`, `resolveFormatters(overrides?)`, `defaultLabels`,
 `isRTL(locale)`, `localeUses12Hour(locale)`, `weekdayInfos(locale, firstDayOfWeek, weekendDays)`,
 `isoWeekOf(date)`, `clearIntlCaches()`.
 
+`resolveLocale(locale)` takes any value and returns the tag in canonical form. It reads an
+underscore as a hyphen. For `'auto'`, and for anything that is then not a well-formed tag of at most
+128 characters, it returns the runtime locale.
+
 ## Plain-date math
 
 Every helper is pure, never mutates, and never touches `Date` for arithmetic.
@@ -726,15 +875,21 @@ Every helper is pure, never mutates, and never touches `Date` for arithmetic.
 Every date the library accepts is normalised through `toPlainDate`, which returns `null` rather
 than a broken date when a field is not an integer or the year is outside the range JavaScript's
 `Date` can represent (`-271820` … `275759`). The engine additionally holds the _visible_ month
-inside a slightly tighter formattable range (`-270000` … `274000`, `MIN_YEAR` / `MAX_YEAR` in
-`intl`), so the decade screen and the year list can still be formatted at the very edge;
-`nextMonth` / `previousMonth` clamp to it rather than overflow. `parseDateString` and
-`parseRangeString` refuse input
-longer than 256 characters (`MAX_INPUT_LENGTH`) before running any pattern, and `numberOfMonths`
-and `yearRange` are capped as noted above. Host-supplied callbacks (`dayMeta`, `formatters`,
-`labels` functions, `presets[].getValue`, `isDateUnavailable`, every `on*` handler and
-`subscribe` listener) are guarded: a throw is reported once via `console.error` and the default
-is used, and one failing listener never prevents the others from running.
+inside a slightly tighter formattable range (`-270000` … `274000`), so the decade screen and the
+year list can still be formatted at the very edge. `nextMonth` / `previousMonth` clamp to it rather
+than overflow. `parseDateString` and `parseRangeString` refuse input longer than 256 characters
+before running any pattern, and `numberOfMonths` and `yearRange` are capped as noted above.
+`eachDayOfInterval(start, end, step?)` returns an empty array for an interval longer than 10,000
+days and reads `step` as a whole number of at least 1. `today(timeZone?)` uses the runtime zone
+when `timeZone` is not a string, is empty or is longer than 64 characters.
+
+Host-supplied callbacks (`dayMeta`, `formatters`, `labels` functions, `presets[].getValue`,
+`isDateUnavailable`, a `disabledDates` or `enabledDates` predicate, every `on*` handler and
+`subscribe` listener) are guarded. A throw is reported through `console.error` and the default is
+used, and one failing listener never prevents the others from running. A callback that runs for
+every rendered day is reported once, not once per day. The availability callbacks fail closed. A
+throw in `isDateUnavailable` or in a `disabledDates` predicate makes the day unavailable. A throw in
+an `enabledDates` predicate leaves the day off the allowlist.
 
 ## Vanilla API
 
@@ -748,9 +903,33 @@ is used, and one failing listener never prevents the others from running.
 | `dayKeyOf`                | `(target: Element \| null) => string \| null`                                     |
 | `FOCUSABLE_SELECTOR`      | `string`                                                                          |
 
-`VanillaOptions` = `EngineOptions` + the presentational flags + `formatValue`, `openOnFocus`
+`VanillaOptions` = `EngineOptions` + the presentational flags below + `formatValue`, `openOnFocus`
 (default `true`), `closeOnComplete` (default `true`), `autoFocus` (default `true`), `offset`
 (default `8`), `container` (default `document.body`).
+
+| Presentational flag | Type                                          | Default                        | Effect                                                                     |
+| ------------------- | --------------------------------------------- | ------------------------------ | -------------------------------------------------------------------------- |
+| `className`         | `string`                                      |                                | Merged onto the `.dpng` root.                                              |
+| `theme`             | `string`                                      |                                | Sets `data-theme`. Pairs with the theme stylesheets.                       |
+| `size`              | `'sm' \| 'md' \| 'lg'`                        | `'md'`                         | Sets `data-size`, which scales `--dpng-cell-size` and `--dpng-font-size`.  |
+| `variant`           | `'inline' \| 'popover' \| 'modal' \| 'sheet'` | `'inline'`                     | Sets `data-variant`. `attachDatePicker` defaults to `'popover'`.           |
+| `orientation`       | `'horizontal' \| 'vertical'`                  | `'horizontal'`                 | Sets `data-orientation`. Vertical stacks months into one scrolling column. |
+| `title`             | `string`                                      | `labels.title`                 | Header title.                                                              |
+| `showHeader`        | `boolean`                                     | `true`                         | Title row with the duration badge.                                         |
+| `showDurationBadge` | `boolean`                                     | `true`                         | The `21 nights` pill.                                                      |
+| `showFields`        | `boolean`                                     | `true`                         | Check-in / check-out summary fields.                                       |
+| `showNav`           | `boolean`                                     | `true`                         | Month navigation row.                                                      |
+| `showMonthCaptions` | `boolean`                                     | `true` when >1 month           | Per-month captions.                                                        |
+| `showNavSelects`    | `boolean`                                     | `false`                        | Month + year `<select>`s in the nav row.                                   |
+| `showWeekdays`      | `boolean`                                     | `true`                         | Weekday header row.                                                        |
+| `showPresets`       | `boolean`                                     | `true` when presets resolve    | Preset chip row.                                                           |
+| `showClear`         | `boolean`                                     | `true`                         | Trailing `Clear` action in the preset row.                                 |
+| `showFooter`        | `boolean`                                     | `false`                        | Footer row.                                                                |
+| `showTodayButton`   | `boolean`                                     | `true` when the footer shows   | `Today` action.                                                            |
+| `showApplyButton`   | `boolean`                                     | `true` for non-inline variants | `Apply` action.                                                            |
+| `showCancelButton`  | `boolean`                                     | `true` for non-inline variants | `Cancel` action (restores the value the panel opened with).                |
+| `showTime`          | `boolean`                                     | `true` when `time.enabled`     | Time selects.                                                              |
+| `showLiveRegion`    | `boolean`                                     | `true`                         | The visually hidden `aria-live` region.                                    |
 
 `DatePickerInstance`: `{ engine, element, update, getValue, setValue, open, close, toggle, on,
 destroy }`. Events: `change`, `complete`, `clear`, `monthchange`, `open`, `close`. Full details in
@@ -777,6 +956,7 @@ vanilla emit identical markup, and both are safe to target.
 | `dpng-months`, `dpng-month`, `dpng-month__caption`                                                         | Months wrapper                                                             |
 | `dpng-weekdays`, `dpng-weekday`                                                                            | Weekday header row                                                         |
 | `dpng-grid`, `dpng-week`, `dpng-weeknumber`                                                                | `role="grid"`, `role="row"`, `role="rowheader"`                            |
+| `dpng-zoom`, `dpng-zoom__row`, `dpng-zoom__cell`                                                           | Zoomed-out grid of months, years or decades, its rows and its cells        |
 | `dpng-day`                                                                                                 | The day `<button>`                                                         |
 | `dpng-day__number`, `dpng-day__note`, `dpng-day__dots`, `dpng-day__dot`, `dpng-day__badge`, `dpng-day__bg` | Cell internals (`__bg` is the absolutely positioned range band)            |
 | `dpng-presets`, `dpng-preset`, `dpng-preset__hint`                                                         | Preset chip row                                                            |
@@ -796,6 +976,8 @@ vanilla emit identical markup, and both are safe to target.
 | `dpng-field`       | `--active` `--filled` `--invalid`                                                                                                                                                                    |
 | `dpng-preset`      | `--active` `--disabled`                                                                                                                                                                              |
 | `dpng-nav__button` | `--prev` `--next`                                                                                                                                                                                    |
+| `dpng-nav__label`  | `--button`                                                                                                                                                                                           |
+| `dpng-zoom__cell`  | `--current` `--selected` `--disabled`                                                                                                                                                                |
 | `dpng-button`      | `--primary` `--ghost` `--subtle` `--icon`                                                                                                                                                            |
 | `dpng-weekday`     | `--weekend`                                                                                                                                                                                          |
 
@@ -811,6 +993,7 @@ either strategy — or with Tailwind's `data-[selected=true]:` variants.
 | Preset       | `data-preset` (id), `data-active`, `data-disabled`                                                                                                                                                                                                                                     |
 | Nav button   | `data-direction` (`previous`/`next`)                                                                                                                                                                                                                                                   |
 | Grid         | `data-month` (month key)                                                                                                                                                                                                                                                               |
+| Zoom cell    | `data-zoom` (cell key), `data-current`, `data-selected`, `data-disabled`                                                                                                                                                                                                               |
 | Popover root | `data-placement` (`top`/`bottom`)                                                                                                                                                                                                                                                      |
 
 Boolean flags are present-or-absent with the value `"true"`, so `[data-selected]` and
@@ -828,12 +1011,20 @@ Exported from every entry point that needs them:
 `DisabledReason`, `EngineOptions`, `FirstDayOfWeek`, `FocusStep`, `Formatters`, `KeyboardLike`,
 `Labels`, `ModeValue`, `MonthInfo`, `PlainDate`, `PlainDateTime`, `PlainTime`, `PresetContext`,
 `RangeSemantics`, `ResolvedPreset`, `SelectionMode`, `SelectionValue`, `TimeOptions`,
-`ValueAdapter`, `ValueInput`, `WeekInfo`, `WeekdayInfo`.
+`ValueAdapter`, `ValueInput`, `WeekInfo`, `WeekdayInfo`, `ZoomCell`, `ZoomState`.
 
-Module-local types: `ResolvedConstraints`, `DurationPresetOptions`, `WindowPresetOptions`,
+The React entry exports the `DateInput` type as `DateInputValue`, because `DateInput` is a
+component there. It exports the engine factory as `createDatePickerEngine`.
+
+Module-local types in core: `ResolvedConstraints`, `DurationPresetOptions`, `WindowPresetOptions`,
 `UnitPresetOptions`, `PresetResult`, `SelectionRequest`, `SelectionResult`, `KeyboardIntent`,
-`BuildCalendarInput`, `ParseOptions`, `DatePart` (core); `UseDatePickerOptions`,
-`UseDatePickerReturn`, `DatePickerActions`, `DatePickerProps`, `DatePickerProviderProps` (React);
-`VanillaOptions`, `DatePickerInstance`, `DatePickerChangeDetail`, `DatePickerEventName`,
-`DatePickerElement`, `DatePickerRenderer`, `RenderConfig`, `PresentationOptions`, `PickerVariant`,
-`PickerSize`, `PickerOrientation` (vanilla).
+`BuildCalendarInput`, `BuildZoomInput`, `YearSpan`, `ParseOptions`, `DatePart`.
+
+In the React entry: `UseDatePickerOptions`, `UseDatePickerReturn`, `DatePickerActions`,
+`PropGetterProps` (the loose prop bag every prop getter returns), `DatePickerProps`,
+`DatePickerProviderProps`, `DatePickerSize`, `DatePickerVariant`, `PopoverPlacement` and the props
+type of each component, such as `CalendarProps`.
+
+In the vanilla entry: `VanillaOptions`, `DatePickerInstance`, `DatePickerChangeDetail`,
+`DatePickerEventMap`, `DatePickerEventName`, `DatePickerElement`, `DatePickerRenderer`,
+`RenderConfig`, `PresentationOptions`, `PickerVariant`, `PickerSize`, `PickerOrientation`.

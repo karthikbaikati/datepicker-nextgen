@@ -11,6 +11,7 @@ import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode } from 'react';
 
 import type { ActiveField } from '../../core/types';
 import { useDatePickerContext } from '../context';
+import { ownProps } from '../own-props';
 
 /** Props for {@link DateFields}. */
 export interface DateFieldsProps extends Omit<HTMLAttributes<HTMLDivElement>, 'children'> {
@@ -33,9 +34,10 @@ const START_ONLY: readonly ActiveField[] = ['start'];
 
 /** The two-column value summary above the calendar. */
 export const DateFields = forwardRef<HTMLDivElement, DateFieldsProps>(function DateFields(
-  { fields, renderLabel, renderValue, className, ...rest },
+  props: DateFieldsProps,
   ref,
 ) {
+  const { fields, renderLabel, renderValue, className, ...rest } = ownProps(props);
   const { snapshot, getFieldProps } = useDatePickerContext();
   const isRange = RANGE_MODES.has(snapshot.mode);
   const shown = fields ?? (isRange ? BOTH : START_ONLY);

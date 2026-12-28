@@ -4,7 +4,8 @@
  * of locale data. All formatters are memoized — building an `Intl.DateTimeFormat`
  * is expensive and calendars format hundreds of cells per render.
  */
-import { getISOWeek, plainDate, toDate } from './plain-date';
+import { remember } from './bounded-cache';
+import { fromObjectPrototype, getISOWeek, plainDate, toDate, withoutPrototype } from './plain-date';
 import type {
   Formatters,
   Labels,
@@ -66,22 +67,63 @@ export function runtimeLocale(): string {
   return cachedRuntimeLocale;
 }
 
-export function resolveLocale(locale: 'auto' | (string & {}) | undefined): string {
-  return !locale || locale === 'auto' ? runtimeLocale() : locale;
+/** Longest locale tag accepted. Real tags, extensions included, stay far below it. */
+export const MAX_LOCALE_LENGTH = 128;
+
+/**
+ * Turn the `locale` option into a tag every formatter and cache can use. A
+ * well-formed tag comes back in its canonical BCP 47 form. An underscore is
+ * read as a hyphen, so `en_GB` gives `en-GB`. `'auto'`, a missing value, a
+ * non-string, a malformed tag and anything longer than
+ * {@link MAX_LOCALE_LENGTH} all resolve to the runtime locale. Checking once
+ * here means no cache key is ever built from raw host text.
+ */
+export function resolveLocale(locale: unknown): string {
+  if (typeof locale !== 'string' || locale === '' || locale === 'auto') return runtimeLocale();
+  if (locale.length > MAX_LOCALE_LENGTH) return runtimeLocale();
+  try {
+    // POSIX, Java and PHP write a locale as `en_GB`. `Intl` refuses the underscore.
+    const canonical = Intl.getCanonicalLocales(locale.replace(/_/g, '-'))[0];
+    return canonical && canonical.length <= MAX_LOCALE_LENGTH ? canonical : runtimeLocale();
+  } catch {
+    return runtimeLocale();
+  }
+}
+
+/**
+ * The locale as it may appear in a cache key. The engine only passes resolved
+ * tags, but the exported helpers also take raw text from a host. A value that
+ * `resolveLocale` would refuse on type or length alone is replaced the same
+ * way, so a key is never longer than a real tag. It is one comparison, which
+ * the per-cell format path can afford.
+ */
+function keyLocale(locale: string): string {
+  if (typeof locale !== 'string' || locale.length > MAX_LOCALE_LENGTH) return runtimeLocale();
+  return locale;
 }
 
 const formatterCache = new Map<string, Intl.DateTimeFormat>();
 
+/**
+ * Most formatters kept at once. One locale uses 8 to 15 option shapes, so this
+ * holds every locale a real application switches between.
+ */
+export const MAX_FORMATTERS = 512;
+
 function formatter(locale: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
-  const key = `${locale}|${JSON.stringify(options)}`;
+  const tag = keyLocale(locale);
+  const key = `${tag}|${JSON.stringify(options)}`;
   let cached = formatterCache.get(key);
   if (!cached) {
+    // `Intl` reads every option through the prototype chain. A copy with no
+    // prototype keeps a polluted `Object.prototype.timeZone` or `calendar` out.
+    const own = withoutPrototype(options);
     try {
-      cached = new Intl.DateTimeFormat(locale, options);
+      cached = new Intl.DateTimeFormat(tag, own);
     } catch {
-      cached = new Intl.DateTimeFormat('en-US', options);
+      cached = new Intl.DateTimeFormat('en-US', own);
     }
-    formatterCache.set(key, cached);
+    remember(formatterCache, key, cached, MAX_FORMATTERS);
   }
   return cached;
 }
@@ -97,7 +139,9 @@ export function formatDate(
 
 /* ------------------------------ week metadata ----------------------------- */
 
-const FALLBACK_FIRST_DAY: Record<string, number> = {
+// The table has no prototype, so a region that is not listed finds nothing on
+// `Object.prototype`.
+const FALLBACK_FIRST_DAY: Record<string, number> = withoutPrototype({
   US: 0,
   CA: 0,
   JP: 0,
@@ -122,11 +166,15 @@ const FALLBACK_FIRST_DAY: Record<string, number> = {
   LY: 6,
   DZ: 6,
   SD: 6,
-};
+});
 
 const weekInfoCache = new Map<string, { firstDay: number; weekend: number[] }>();
 
-function weekInfo(locale: string): { firstDay: number; weekend: number[] } {
+/** Most locales whose week data is kept at once. */
+export const MAX_WEEK_INFO_ENTRIES = 128;
+
+function weekInfo(rawLocale: string): { firstDay: number; weekend: number[] } {
+  const locale = keyLocale(rawLocale);
   const cached = weekInfoCache.get(locale);
   if (cached) return cached;
   let firstDay = 1;
@@ -136,7 +184,14 @@ function weekInfo(locale: string): { firstDay: number; weekend: number[] } {
       weekInfo?: { firstDay: number; weekend: number[] };
       getWeekInfo?: () => { firstDay: number; weekend: number[] };
     };
-    const info = typeof loc.getWeekInfo === 'function' ? loc.getWeekInfo() : loc.weekInfo;
+    // A browser with neither member passes the read on to `Object.prototype`.
+    // Week data found only there was planted by another script.
+    const info =
+      typeof loc.getWeekInfo === 'function' && !fromObjectPrototype(loc, 'getWeekInfo')
+        ? loc.getWeekInfo()
+        : fromObjectPrototype(loc, 'weekInfo')
+          ? undefined
+          : loc.weekInfo;
     if (info) {
       // Intl reports 1 = Monday … 7 = Sunday; we use 0 = Sunday … 6 = Saturday.
       firstDay = info.firstDay % 7;
@@ -149,9 +204,7 @@ function weekInfo(locale: string): { firstDay: number; weekend: number[] } {
   } catch {
     /* keep defaults */
   }
-  const value = { firstDay, weekend };
-  weekInfoCache.set(locale, value);
-  return value;
+  return remember(weekInfoCache, locale, { firstDay, weekend }, MAX_WEEK_INFO_ENTRIES);
 }
 
 /** 0 = Sunday … 6 = Saturday, per the locale's regional convention. */
@@ -170,7 +223,13 @@ export function isRTL(locale: string): boolean {
       textInfo?: { direction: string };
       getTextInfo?: () => { direction: string };
     };
-    const info = typeof loc.getTextInfo === 'function' ? loc.getTextInfo() : loc.textInfo;
+    // The same guard as in `weekInfo`.
+    const info =
+      typeof loc.getTextInfo === 'function' && !fromObjectPrototype(loc, 'getTextInfo')
+        ? loc.getTextInfo()
+        : fromObjectPrototype(loc, 'textInfo')
+          ? undefined
+          : loc.textInfo;
     if (info) return info.direction === 'rtl';
     return /^(ar|he|fa|ur|ps|sd|ug|yi|dv|ckb)\b/i.test(loc.language ?? locale);
   } catch {
@@ -181,7 +240,8 @@ export function isRTL(locale: string): boolean {
 /** Does the locale prefer a 12-hour clock? */
 export function localeUses12Hour(locale: string): boolean {
   try {
-    const resolved = new Intl.DateTimeFormat(locale, { hour: 'numeric' }).resolvedOptions();
+    const options = withoutPrototype<Intl.DateTimeFormatOptions>({ hour: 'numeric' });
+    const resolved = new Intl.DateTimeFormat(locale, options).resolvedOptions();
     const cycle = (resolved as Intl.ResolvedDateTimeFormatOptions & { hourCycle?: string })
       .hourCycle;
     if (cycle) return cycle === 'h11' || cycle === 'h12';
@@ -264,7 +324,11 @@ export const defaultFormatters: Formatters = {
     if (dates.length > 1) {
       const parts = dates.map((d) => formatDate(d, locale, { month: 'short', day: 'numeric' }));
       try {
-        return new Intl.ListFormat(locale, { style: 'short', type: 'conjunction' }).format(parts);
+        const options = withoutPrototype<Intl.ListFormatOptions>({
+          style: 'short',
+          type: 'conjunction',
+        });
+        return new Intl.ListFormat(locale, options).format(parts);
       } catch {
         return parts.join(', ');
       }
@@ -297,10 +361,13 @@ type TextFn = (...args: unknown[]) => unknown;
 /**
  * Read one member off a host-supplied object. A getter or Proxy trap that throws
  * is the host's bug, not a reason for `createDatePicker()` to fail — it is
- * reported once per object and read as "not provided".
+ * reported once per object and read as "not provided". A member that only a
+ * polluted `Object.prototype` supplies was never set by the host, so it reads
+ * as "not provided" too.
  */
 function readMember(source: object, key: string, owner: string): unknown {
   try {
+    if (fromObjectPrototype(source, key)) return undefined;
     return (source as Record<string, unknown>)[key];
   } catch (error) {
     reportHostError(`${owner}.${key}`, error, source);

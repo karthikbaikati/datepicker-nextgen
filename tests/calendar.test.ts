@@ -629,6 +629,14 @@ describe('calendar: buildYearOptions', () => {
     const years = buildYearOptions(plainDate(2026, 9, 1), null, null, 'en-US', formatters, 0);
     expect(years[0]?.label).toBe('2026');
   });
+
+  it('ends for a view year that cannot be counted up from', () => {
+    const plain = resolveFormatters({ year: (date) => String(date.year) });
+    for (const year of [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1e17]) {
+      const years = buildYearOptions({ year, month: 1, day: 1 }, null, null, 'en-US', plain);
+      expect(years.length).toBeLessThanOrEqual(201);
+    }
+  });
 });
 
 describe('calendar: buildMonthOptions', () => {

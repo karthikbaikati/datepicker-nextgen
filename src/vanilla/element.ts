@@ -9,7 +9,7 @@
  */
 
 import { normalizePresets } from '../core/presets';
-import { toPlainDate } from '../core/plain-date';
+import { fromObjectPrototype, toPlainDate } from '../core/plain-date';
 import type {
   DateRangeInput,
   DatePreset,
@@ -119,6 +119,20 @@ function tooLong(text: string | null): boolean {
   return text !== null && text.length > MAX_ATTRIBUTE_LENGTH;
 }
 
+/** Input types that hold free text. The `for` attribute binds to nothing else. */
+const TEXT_INPUT_TYPES = new Set<string>(['text', 'search', 'tel', 'url']);
+
+/**
+ * Binding reads the text in the field as a date, writes the picker's text into
+ * the field and parses what is typed there. That is only safe for free text: a
+ * hidden token or a password would be read as a date and overwritten, and a
+ * checkbox or a native date input would have its value replaced.
+ * `type` reads `'text'` when the attribute is missing or unknown.
+ */
+function isTextInput(node: Element): node is HTMLInputElement {
+  return node.tagName === 'INPUT' && TEXT_INPUT_TYPES.has((node as HTMLInputElement).type);
+}
+
 /** Accepts a JSON array or a comma-separated list — both are common in templates. */
 function toList(value: string | null): unknown[] | undefined {
   if (value === null) return undefined;
@@ -178,13 +192,12 @@ function toRangeList(value: string | null): DateRangeInput[] | undefined {
       if (start && end) out.push({ start, end });
       continue;
     }
-    if (
-      isPlainObject(entry) &&
-      typeof entry['start'] === 'string' &&
-      typeof entry['end'] === 'string'
-    ) {
-      out.push({ start: entry['start'], end: entry['end'] });
-    }
+    if (!isPlainObject(entry)) continue;
+    // Both ends are read from the entry itself. An entry that leaves one out
+    // must not take it from a polluted `Object.prototype`.
+    const start = fromObjectPrototype(entry, 'start') ? undefined : entry['start'];
+    const end = fromObjectPrototype(entry, 'end') ? undefined : entry['end'];
+    if (typeof start === 'string' && typeof end === 'string') out.push({ start, end });
   }
   return out;
 }
@@ -418,8 +431,12 @@ export function defineDatePickerElement(tagName = 'nextgen-date-picker'): void {
       return OBSERVED;
     }
 
-    /** Options set through properties; they win over attributes on (re)connect. */
-    private overrides: Partial<VanillaOptions> = {};
+    /**
+     * Options set through properties. They win over attributes on (re)connect.
+     * The object has no prototype and is only ever written in place, so a getter
+     * below cannot hand back a value that a polluted `Object.prototype` supplies.
+     */
+    private readonly overrides = Object.create(null) as Partial<VanillaOptions>;
     private instance: DatePickerInstance | null = null;
     private unsubscribes: (() => void)[] = [];
 
@@ -427,14 +444,11 @@ export function defineDatePickerElement(tagName = 'nextgen-date-picker'): void {
       if (this.instance) return;
       const options = { ...this.readAttributes(), ...this.overrides };
       const target = this.getAttribute('for');
-      const input = target
-        ? (this.ownerDocument.getElementById(target) as HTMLInputElement | null)
-        : null;
+      const found = target ? this.ownerDocument.getElementById(target) : null;
+      const input = found && isTextInput(found) ? found : null;
+      if (found && !input) reportAttribute('for', 'the target is not a text input');
 
-      this.instance =
-        input && input.tagName === 'INPUT'
-          ? attachDatePicker(input, options)
-          : createDatePicker(this, options);
+      this.instance = input ? attachDatePicker(input, options) : createDatePicker(this, options);
 
       this.unsubscribes = [
         this.instance.on('change', (detail) => this.forward('change', detail)),
@@ -500,7 +514,7 @@ export function defineDatePickerElement(tagName = 'nextgen-date-picker'): void {
 
     /** Apply an option patch now when live, and remember it for the next connect. */
     private patch(options: Partial<VanillaOptions>): void {
-      this.overrides = { ...this.overrides, ...options };
+      Object.assign(this.overrides, options);
       this.instance?.update(options);
     }
 
@@ -522,7 +536,7 @@ export function defineDatePickerElement(tagName = 'nextgen-date-picker'): void {
     }
 
     set value(next: unknown) {
-      this.overrides = { ...this.overrides, defaultValue: next as ValueInput };
+      this.overrides.defaultValue = next as ValueInput;
       this.instance?.setValue(next as ValueInput);
     }
 

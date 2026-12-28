@@ -28,6 +28,8 @@ import type {
 } from 'react';
 
 import { useDatePickerContext } from '../context';
+import { activeElement, documentBody, documentRoot } from '../dom';
+import { ownField, ownProps } from '../own-props';
 import type { DatePickerProps as DomProps } from '../use-date-picker';
 
 /** Where the panel prefers to sit relative to its anchor. */
@@ -70,7 +72,9 @@ const VIEWPORT_MARGIN = 8;
 
 const FOCUSABLE_SELECTOR =
   'a[href],area[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),' +
-  'textarea:not([disabled]),[tabindex]:not([tabindex="-1"]),[contenteditable="true"]';
+  'textarea:not([disabled]),[tabindex]:not([tabindex="-1"]),iframe,' +
+  'details > summary:first-of-type,audio[controls],video[controls],' +
+  '[contenteditable]:not([contenteditable="false"])';
 
 /**
  * `useLayoutEffect` warns when it runs during a server render. The component
@@ -93,7 +97,11 @@ function focusableWithin(panel: HTMLElement): HTMLElement[] {
   const found = panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
   const out: HTMLElement[] = [];
   found.forEach((element) => {
-    if (isVisible(element)) out.push(element);
+    // Only one day cell at a time is a tab stop. The others match `button` as well, but
+    // they carry `tabindex="-1"`, so Tab never reaches them. The attribute decides,
+    // because an editable region without one reports a `tabIndex` of -1 as well.
+    const skipped = element.hasAttribute('tabindex') && element.tabIndex < 0;
+    if (!skipped && isVisible(element)) out.push(element);
   });
   return out;
 }
@@ -114,8 +122,9 @@ function computePosition(
   const a = anchor.getBoundingClientRect();
   const width = panel.offsetWidth;
   const height = panel.offsetHeight;
-  const viewportWidth = document.documentElement.clientWidth;
-  const viewportHeight = document.documentElement.clientHeight;
+  const root = documentRoot();
+  const viewportWidth = root ? root.clientWidth : window.innerWidth;
+  const viewportHeight = root ? root.clientHeight : window.innerHeight;
 
   const wantsTop = placement.startsWith('top');
   const fitsBelow = a.bottom + offset + height <= viewportHeight - VIEWPORT_MARGIN;
@@ -148,11 +157,7 @@ function computePosition(
   // Viewport → container space. A portal target that establishes its own
   // containing block needs its box (and its scroll offset) subtracted; the
   // document body does not, so the page scroll is added instead.
-  if (
-    container instanceof Element &&
-    container !== document.body &&
-    container !== document.documentElement
-  ) {
+  if (container instanceof Element && container !== documentBody() && container !== root) {
     const box = container.getBoundingClientRect();
     return {
       top: top - box.top + container.scrollTop,
@@ -175,6 +180,7 @@ export const Popover = forwardRef<HTMLDivElement, PopoverProps>(function Popover
   props: PopoverProps,
   ref: ForwardedRef<HTMLDivElement>,
 ): ReactNode {
+  const own = ownProps(props);
   const {
     open,
     onClose,
@@ -189,7 +195,7 @@ export const Popover = forwardRef<HTMLDivElement, PopoverProps>(function Popover
     autoFocus = true,
     restoreFocus = true,
     children,
-  } = props;
+  } = own;
 
   const { snapshot, getRootProps } = useDatePickerContext();
   // The panel lives in state rather than a ref: the surface only exists from
@@ -218,8 +224,10 @@ export const Popover = forwardRef<HTMLDivElement, PopoverProps>(function Popover
     setMounted(true);
   }, []);
 
+  // Not `document.body`: a named element on the page can shadow that property,
+  // and the portal would then open inside it or fail to open at all.
   const container: Element | DocumentFragment | null = mounted
-    ? (portalContainer ?? document.body)
+    ? (portalContainer ?? documentBody())
     : null;
 
   const reposition = useCallback(() => {
@@ -265,7 +273,7 @@ export const Popover = forwardRef<HTMLDivElement, PopoverProps>(function Popover
   useEffect(() => {
     if (!open || !panel) return;
 
-    const previous = document.activeElement;
+    const previous = activeElement();
     // Do not overwrite a restore target captured on an earlier pass — the panel
     // may already own focus by the time this effect re-runs.
     if (!restoreRef.current && previous instanceof HTMLElement && !panel.contains(previous)) {
@@ -323,11 +331,18 @@ export const Popover = forwardRef<HTMLDivElement, PopoverProps>(function Popover
         return;
       }
 
-      const active = document.activeElement;
+      const active = activeElement();
+      // A click can put the focus on a day that is not the tab stop, such as one past
+      // `maxDate`. When no control follows that day, Tab goes to the first one as well.
+      const onLaterDay =
+        active !== null &&
+        panel.contains(active) &&
+        active.matches('.dpng-day') &&
+        (last.compareDocumentPosition(active) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
       if (event.shiftKey && (active === first || active === panel)) {
         event.preventDefault();
         last.focus();
-      } else if (!event.shiftKey && active === last) {
+      } else if (!event.shiftKey && (active === last || onLaterDay)) {
         event.preventDefault();
         first.focus();
       }
@@ -358,7 +373,7 @@ export const Popover = forwardRef<HTMLDivElement, PopoverProps>(function Popover
     'data-variant': variant,
     role: 'dialog',
     'aria-modal': isModalLike ? true : undefined,
-    'aria-label': props['aria-label'] ?? snapshot.labels.title ?? snapshot.labels.selectDate,
+    'aria-label': own['aria-label'] ?? snapshot.labels.title ?? snapshot.labels.selectDate,
     tabIndex: -1,
     onKeyDown: handleKeyDown,
   }) as HTMLAttributes<HTMLDivElement>;
@@ -369,10 +384,11 @@ export const Popover = forwardRef<HTMLDivElement, PopoverProps>(function Popover
     <>
       {isModalLike ? (
         // The backdrop carries `dpng` itself so it can read `--dpng-backdrop`
-        // while living outside the dialog's subtree.
+        // while living outside the dialog's subtree. Its theme is read from
+        // `rootProps` itself. A polluted `Object.prototype` must not name one.
         <div
           className="dpng dpng-backdrop"
-          data-theme={rootProps?.['data-theme'] as string | undefined}
+          data-theme={ownField(rootProps, 'data-theme') as string | undefined}
           aria-hidden="true"
           onClick={onClose}
         />

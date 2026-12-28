@@ -11,6 +11,8 @@ import type { HTMLAttributes, ReactNode } from 'react';
 
 import type { ResolvedPreset } from '../../core/types';
 import { useDatePickerContext } from '../context';
+import { ownProps } from '../own-props';
+import { dayMetaField, dayMetaText, presetHint } from '../use-date-picker';
 import type { DatePickerProps as DomProps } from '../use-date-picker';
 
 /** Props for {@link PresetList}. */
@@ -30,11 +32,34 @@ export interface PresetListProps extends Omit<HTMLAttributes<HTMLDivElement>, 'c
   clearLabel?: ReactNode;
 }
 
+/**
+ * The text of one chip. A preset handed over as a raw object can carry any
+ * value as its label, and React throws on an object child. A label that is not
+ * text falls back to the id, which is what `createPreset` does. A raw preset can
+ * also leave the label out, so it is read from the preset itself. A polluted
+ * `Object.prototype` must not supply the text of a chip. `presetLabel` in the
+ * vanilla renderer applies the same rule, and the two must stay equal.
+ */
+function presetLabel(preset: ResolvedPreset): string | undefined {
+  const label = dayMetaField(preset, 'label');
+  if (typeof label === 'string') return label;
+  return dayMetaText(label) ?? dayMetaText(preset.id);
+}
+
 /** The preset chip row. Renders nothing when there is nothing to show. */
 export const PresetList = forwardRef<HTMLDivElement, PresetListProps>(function PresetList(
-  { presets, showClear = true, showHints = false, renderPreset, clearLabel, className, ...rest },
+  props: PresetListProps,
   ref,
 ) {
+  const {
+    presets,
+    showClear = true,
+    showHints = false,
+    renderPreset,
+    clearLabel,
+    className,
+    ...rest
+  } = ownProps(props);
   const { snapshot, getPresetProps, getClearProps } = useDatePickerContext();
   const items = presets ?? snapshot.presets;
 
@@ -51,10 +76,12 @@ export const PresetList = forwardRef<HTMLDivElement, PresetListProps>(function P
       {items.map((preset) => {
         const props = getPresetProps(preset);
         if (renderPreset) return <Fragment key={preset.id}>{renderPreset(preset, props)}</Fragment>;
-        const hint = showHints ? (preset.resolvedHint ?? preset.hint) : undefined;
+        // The hint is shape-checked like the label. An enabled chip has a
+        // formatted string here, a disabled one has whatever the host passed.
+        const hint = showHints ? presetHint(preset) : undefined;
         return (
           <button key={preset.id} {...props}>
-            {preset.label}
+            {presetLabel(preset)}
             {hint ? <span className="dpng-preset__hint">{hint}</span> : null}
           </button>
         );

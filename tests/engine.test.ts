@@ -9,12 +9,14 @@ import {
   timestampAdapter,
 } from '../src/core/adapters';
 import { builtInPresets, nightsPreset, toDatePreset } from '../src/core/presets';
-import { plainDate, toDate, toISODate } from '../src/core/plain-date';
+import { getWeekday, plainDate, toDate, toISODate } from '../src/core/plain-date';
 import type {
   CalendarSnapshot,
   ChangeMeta,
+  ConstraintContext,
   DatePickerEngineApi,
   DateRange,
+  DayEvaluation,
   DayInfo,
   EngineOptions,
   PlainDate,
@@ -42,6 +44,17 @@ const keysWhere = (snapshot: CalendarSnapshot, predicate: (day: DayInfo) => bool
   allDays(snapshot)
     .filter(predicate)
     .map((day) => day.key);
+
+/** No check-in on a Sunday. A check-out on a Sunday is fine. */
+const noSundayCheckIn = (date: PlainDate, context: ConstraintContext): boolean | DayEvaluation => {
+  if (context.activeField === 'start' && getWeekday(date) === 0) {
+    return { selectable: false, reason: 'custom', message: 'No Sunday check-ins.' };
+  }
+  return false;
+};
+
+/** The verdict on a range that starts on a Sunday under the rule above. */
+const SUNDAY_CHECK_IN = { valid: false, reason: 'custom', message: 'No Sunday check-ins.' };
 
 describe('engine: snapshot stability', () => {
   it('returns the identical reference across repeated no-op reads', () => {
@@ -346,6 +359,120 @@ describe('engine: invalid selections', () => {
     });
     const fine = engine({ mode: 'range', minNights: 1, value: { start: sep(10), end: sep(12) } });
     expect(fine.getSnapshot().validation).toEqual({ valid: true });
+  });
+});
+
+describe('engine: a host rule that tells the start of a range from its end', () => {
+  // 2026-09-04 is a Friday, 2026-09-06 a Sunday and 2026-09-09 a Wednesday.
+
+  it('reports a range picked Friday to Sunday as valid', () => {
+    const onInvalidSelection = vi.fn();
+    const picker = engine({
+      mode: 'range',
+      isDateUnavailable: noSundayCheckIn,
+      onInvalidSelection,
+    });
+    picker.select(sep(4));
+    picker.select(sep(6));
+
+    const snapshot = picker.getSnapshot();
+    expect(onInvalidSelection).not.toHaveBeenCalled();
+    expect(asRange(snapshot.value)).toBe('2026-09-04..2026-09-06');
+    expect(snapshot.isComplete).toBe(true);
+    // The next pick starts a new range, so the engine names the start again.
+    expect(snapshot.activeField).toBe('start');
+    expect(snapshot.validation).toEqual({ valid: true });
+  });
+
+  it('keeps that verdict when the active field moves', () => {
+    const picker = engine({ mode: 'range', isDateUnavailable: noSundayCheckIn });
+    picker.select(sep(4));
+    picker.select(sep(6));
+    picker.setActiveField('end');
+    expect(picker.getSnapshot().validation).toEqual({ valid: true });
+    picker.setActiveField('start');
+    expect(picker.getSnapshot().validation).toEqual({ valid: true });
+  });
+
+  it('reports a controlled range that ends on a Sunday as valid', () => {
+    const picker = engine({
+      mode: 'range',
+      value: { start: sep(4), end: sep(6) },
+      isDateUnavailable: noSundayCheckIn,
+    });
+    expect(picker.getSnapshot().validation).toEqual({ valid: true });
+  });
+
+  it('reports a controlled range that starts on a Sunday as invalid', () => {
+    const picker = engine({
+      mode: 'range',
+      value: { start: sep(6), end: sep(9) },
+      isDateUnavailable: noSundayCheckIn,
+    });
+    expect(picker.getSnapshot().validation).toEqual(SUNDAY_CHECK_IN);
+    // The verdict does not follow the active field.
+    picker.setActiveField('end');
+    expect(picker.getSnapshot().validation).toEqual(SUNDAY_CHECK_IN);
+  });
+
+  it('reports a reverse pick that puts a Sunday first as invalid', () => {
+    const onInvalidSelection = vi.fn();
+    const picker = engine({
+      mode: 'range',
+      isDateUnavailable: noSundayCheckIn,
+      onInvalidSelection,
+    });
+    picker.select(sep(9));
+    // Asked as an end, the Sunday is allowed. It is earlier than the start, so the
+    // range is stored with the Sunday first.
+    picker.select(sep(6));
+
+    expect(onInvalidSelection).not.toHaveBeenCalled();
+    expect(asRange(picker.getSnapshot().value)).toBe('2026-09-06..2026-09-09');
+    expect(picker.getSnapshot().validation).toEqual(SUNDAY_CHECK_IN);
+  });
+
+  it('offers and applies a preset range that ends on a Sunday', () => {
+    const stay = { dates: [], range: { start: sep(4), end: sep(6) } };
+    const weekend = toDatePreset('weekend-stay', 'Weekend stay', (ctx) => ctx.clamp(stay));
+    const picker = engine({
+      mode: 'range',
+      presets: [weekend],
+      isDateUnavailable: noSundayCheckIn,
+    });
+    expect(picker.getSnapshot().presets[0]?.disabled).toBe(false);
+
+    picker.applyPreset('weekend-stay');
+    expect(asRange(picker.getSnapshot().value)).toBe('2026-09-04..2026-09-06');
+    expect(picker.getSnapshot().validation).toEqual({ valid: true });
+  });
+
+  it('offers the built-in weekend preset, which runs Friday to Sunday', () => {
+    const picker = engine({ mode: 'range', isDateUnavailable: noSundayCheckIn });
+    const weekend = picker.getSnapshot().presets.find((preset) => preset.id === 'this-weekend');
+    expect(weekend?.disabled).toBe(false);
+
+    picker.applyPreset('this-weekend');
+    expect(asRange(picker.getSnapshot().value)).toBe('2026-09-04..2026-09-06');
+    expect(picker.getSnapshot().validation).toEqual({ valid: true });
+  });
+
+  it('refuses a preset range that starts on a Sunday, whichever field is active', () => {
+    const stay = { dates: [], range: { start: sep(6), end: sep(9) } };
+    const sunday = toDatePreset('sunday-stay', 'Sunday stay', (ctx) => ctx.clamp(stay));
+    const picker = engine({
+      mode: 'range',
+      presets: [sunday],
+      isDateUnavailable: noSundayCheckIn,
+    });
+    expect(picker.getSnapshot().presets[0]?.disabled).toBe(true);
+
+    // With a start pending, the engine names the end.
+    picker.select(sep(4));
+    expect(picker.getSnapshot().activeField).toBe('end');
+    expect(picker.getSnapshot().presets[0]?.disabled).toBe(true);
+    picker.applyPreset('sunday-stay');
+    expect(asRange(picker.getSnapshot().value)).toBe('2026-09-04..');
   });
 });
 
@@ -1051,6 +1178,122 @@ describe('engine: setValue, setTime and parseInput', () => {
     const picker = engine({ mode: 'range', minNights: 5 });
     expect(picker.parseInput('Sep 10 to Sep 12')).toBe(false);
     expect(asRange(picker.getSnapshot().value)).toBe('2026-09-10..');
+  });
+
+  // One pick selects a whole week, so the second day of the text is not picked.
+  it('selects the week once when typed text names two days in it', () => {
+    const onChange = vi.fn();
+    const picker = engine({ mode: 'week', firstDayOfWeek: 0, onChange });
+    expect(picker.parseInput('Sep 6 to Sep 12')).toBe(true);
+    expect(asRange(picker.getSnapshot().value)).toBe('2026-09-06..2026-09-12');
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('accepts a typed week whose last day cannot be picked itself', () => {
+    const onInvalidSelection = vi.fn();
+    const picker = engine({
+      mode: 'week',
+      firstDayOfWeek: 0,
+      disabledDates: [sep(12)],
+      onInvalidSelection,
+    });
+
+    expect(picker.parseInput('Sep 6 to Sep 12')).toBe(true);
+
+    expect(asRange(picker.getSnapshot().value)).toBe('2026-09-06..2026-09-12');
+    expect(onInvalidSelection).not.toHaveBeenCalled();
+  });
+
+  it('keeps a date that is typed again', () => {
+    const onChange = vi.fn();
+    const picker = engine({ mode: 'single', defaultValue: sep(25), onChange });
+
+    expect(picker.parseInput('2026-09-25')).toBe(true);
+
+    expect(picker.getSnapshot().value.dates).toEqual([sep(25)]);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('keeps a one-day range and a week that are typed again', () => {
+    const range = engine({ mode: 'range', defaultValue: { start: sep(10), end: sep(10) } });
+    expect(range.parseInput('Sep 10 to Sep 10')).toBe(true);
+    expect(asRange(range.getSnapshot().value)).toBe('2026-09-10..2026-09-10');
+
+    const week = engine({ mode: 'week', firstDayOfWeek: 0 });
+    week.select(sep(9));
+    expect(week.parseInput('Sep 10')).toBe(true);
+    expect(asRange(week.getSnapshot().value)).toBe('2026-09-06..2026-09-12');
+  });
+
+  it('keeps a complete range when one end is typed again', () => {
+    const onChange = vi.fn();
+    const day = engine({
+      mode: 'range',
+      defaultValue: { start: sep(10), end: sep(10) },
+      onChange,
+    });
+    expect(day.parseInput('Sep 10', 'start')).toBe(true);
+    expect(day.parseInput('Sep 10', 'end')).toBe(true);
+    expect(asRange(day.getSnapshot().value)).toBe('2026-09-10..2026-09-10');
+
+    const stay = engine({
+      mode: 'range',
+      defaultValue: { start: sep(10), end: sep(12) },
+      onChange,
+    });
+    expect(stay.parseInput('Sep 12', 'end')).toBe(true);
+    expect(stay.parseInput('Sep 10', 'start')).toBe(true);
+    expect(asRange(stay.getSnapshot().value)).toBe('2026-09-10..2026-09-12');
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('still judges an end that is typed again', () => {
+    const onInvalidSelection = vi.fn();
+    const picker = engine({
+      mode: 'range',
+      defaultValue: { start: sep(10), end: sep(12) },
+      disabledDates: [sep(12)],
+      onInvalidSelection,
+    });
+
+    expect(picker.parseInput('Sep 12', 'end')).toBe(false);
+
+    expect(onInvalidSelection).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts over when a whole range is typed over the same start', () => {
+    const picker = engine({ mode: 'range', defaultValue: { start: sep(10), end: sep(20) } });
+
+    expect(picker.parseInput('Sep 10 to Sep 12')).toBe(true);
+
+    expect(asRange(picker.getSnapshot().value)).toBe('2026-09-10..2026-09-12');
+  });
+
+  it('still takes a date out of a list when it is typed again', () => {
+    const picker = engine({ mode: 'multiple', defaultValue: [sep(10), sep(25)] });
+
+    expect(picker.parseInput('2026-09-25')).toBe(true);
+
+    expect(picker.getSnapshot().value.dates).toEqual([sep(10)]);
+  });
+
+  it('selects the unit once for typed text with both days in it, in every unit mode', () => {
+    const expected: Record<string, string> = {
+      month: '2026-09-01..2026-09-30',
+      quarter: '2026-07-01..2026-09-30',
+      year: '2026-01-01..2026-12-31',
+    };
+    for (const [mode, range] of Object.entries(expected)) {
+      const picker = engine({ mode: mode as 'month' });
+      expect(picker.parseInput('Sep 10 to Sep 25')).toBe(true);
+      expect(asRange(picker.getSnapshot().value)).toBe(range);
+    }
+  });
+
+  it('still moves to the other week when typed text ends in it', () => {
+    const picker = engine({ mode: 'week', firstDayOfWeek: 0 });
+    expect(picker.parseInput('Sep 6 to Sep 20')).toBe(true);
+    expect(asRange(picker.getSnapshot().value)).toBe('2026-09-20..2026-09-26');
   });
 });
 

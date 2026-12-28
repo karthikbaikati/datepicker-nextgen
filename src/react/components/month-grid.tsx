@@ -11,6 +11,7 @@ import type { CSSProperties, HTMLAttributes, ReactNode } from 'react';
 
 import type { DayInfo, MonthInfo, WeekInfo } from '../../core/types';
 import { useDatePickerContext } from '../context';
+import { ownProps } from '../own-props';
 import type { DatePickerProps as DomProps } from '../use-date-picker';
 import { DayCell } from './day-cell';
 import { WeekdayRow } from './weekday-row';
@@ -52,7 +53,10 @@ function hasWeekNumbers(month: MonthInfo): boolean {
 
 /** A single month grid, ready to drop into `.dpng-months`. */
 export const MonthGrid = forwardRef<HTMLDivElement, MonthGridProps>(function MonthGrid(
-  {
+  props: MonthGridProps,
+  ref,
+) {
+  const {
     month,
     showCaption = true,
     showWeekdays = true,
@@ -65,9 +69,7 @@ export const MonthGrid = forwardRef<HTMLDivElement, MonthGridProps>(function Mon
     dayStyle,
     className,
     ...rest
-  },
-  ref,
-) {
+  } = ownProps(props);
   const { snapshot, getGridProps, getDayProps } = useDatePickerContext();
   const weekNumbers = showWeekNumbers ?? hasWeekNumbers(month);
   const gridProps = getGridProps(month) as HTMLAttributes<HTMLDivElement>;
