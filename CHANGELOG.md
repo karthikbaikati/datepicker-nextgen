@@ -33,6 +33,8 @@ No change in behaviour. These entries cover how the package is built and release
 
 - CI runs on Node 22, 24 and 26. Node 20 reached end of life in April 2026.
 - Tests run on Vitest 5 and jsdom 31, lint runs on ESLint 10, and the demo builds with Vite 8.
+- The library builds with tsup 9 and TypeScript 6.0. The JavaScript and CSS files are byte for byte
+  the same. The type declarations now list type-only exports in a separate `export type` statement.
 
 ## [1.0.1] - 2026-09-08
 

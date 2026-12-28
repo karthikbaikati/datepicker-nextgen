@@ -19,7 +19,6 @@
     "declaration": true,
     "noEmit": true,
     "types": ["vitest/globals", "node"],
-    "baseUrl": ".",
     "paths": {
       "datepicker-nextgen": ["./src/react/index.ts"],
       "datepicker-nextgen/core": ["./src/core/index.ts"],
