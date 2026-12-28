@@ -15,7 +15,8 @@ npm ci
 npm run dev
 ```
 
-Node 22 or newer. CI runs 22, 24 and 26. No other tooling required.
+Node 22.22.2 or newer, 24.15 or newer, or 26. The test tools set that floor. CI runs Node 22, 24
+and 26. No other tooling required.
 
 | Script                            | What it does                                                        |
 | --------------------------------- | ------------------------------------------------------------------- |

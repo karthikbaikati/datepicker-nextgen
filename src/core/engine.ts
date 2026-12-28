@@ -641,7 +641,7 @@ export class DatePickerEngine implements DatePickerEngineApi {
     }
     if (!preset) return;
 
-    let produced: SelectionValue | null = null;
+    let produced: SelectionValue | null;
     try {
       produced = normalizePresetResult(preset.getValue(this.presetContext()), s.mode);
     } catch (error) {
@@ -852,7 +852,7 @@ export class DatePickerEngine implements DatePickerEngineApi {
     if (event.ctrlKey === true || event.metaKey === true || event.altKey === true) return false;
 
     const rtl = this.settings.direction === 'rtl';
-    let cells = 0;
+    let cells: number;
 
     switch (event.key) {
       case 'ArrowLeft':

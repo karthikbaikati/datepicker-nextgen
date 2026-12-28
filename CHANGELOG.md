@@ -26,10 +26,13 @@ No change to the published code. These entries cover how the package is built an
 - CodeQL scans the workflow files as well as the source.
 - `scripts/check.mjs` runs the installed TypeScript compiler directly and no longer goes through
   `npx`.
+- The development tools are updated, which clears every advisory that `npm audit` reported for
+  them. None of them is part of the published package.
 
 ### Changed
 
 - CI runs on Node 22, 24 and 26. Node 20 reached end of life in April 2026.
+- Tests run on Vitest 5 and jsdom 31, lint runs on ESLint 10, and the demo builds with Vite 8.
 
 ## [1.0.1] - 2026-09-08
 
