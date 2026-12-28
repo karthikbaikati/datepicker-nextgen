@@ -113,6 +113,14 @@ updates:
       prefix: chore(ci)
     cooldown:
       default-days: 7
+    ignore:
+      # Version 3.1.0 of this action sends the request that publishes the
+      # GitHub release once and does not try again. One temporary error would
+      # leave the release as a draft after the package is on npm. Version 3.1.1
+      # fixes that. This rule skips 3.1.0 only, so 3.1.1 and later releases are
+      # still proposed once they are a week old.
+      - dependency-name: 'softprops/action-gh-release'
+        versions: ['3.1.0']
     groups:
       # One pull request a week for every action update, major versions
       # included, so a backlog of single-action pull requests cannot fill the
