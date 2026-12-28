@@ -1,7 +1,8 @@
-# The new-issue page shows this link above the templates, so a vulnerability
-# report is pointed at the private route before a public issue is written.
+# The new-issue page lists this link with the issue templates, so a
+# vulnerability report is pointed at the private route before a public issue
+# is written.
 blank_issues_enabled: true
 contact_links:
-  - name: Report a security vulnerability
+  - name: Security policy
     url: https://github.com/karthikbaikati/datepicker-nextgen/security/policy
     about: Please report a vulnerability privately. The security policy says how.

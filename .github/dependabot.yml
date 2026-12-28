@@ -4,9 +4,10 @@
 # runtime dependencies), so the npm rules below cover the whole toolchain.
 #
 # Packages that only work together move together. ESLint and its plugins,
-# Vitest and its coverage provider, Vite and its React plugin, and React and
-# its types each arrive as one pull request, major versions included, so the
-# lockfile in that pull request always satisfies their peer dependencies.
+# Vitest with its coverage provider and the jest-dom matchers, Vite and its
+# React plugin, and React with its types and React Testing Library each arrive
+# as one pull request, major versions included, so the lockfile in that pull
+# request always satisfies their peer dependencies.
 # Everything else is batched into one weekly pull request for minor and patch
 # releases, and a major release of any other package arrives on its own.
 #
@@ -26,9 +27,6 @@ updates:
       time: '09:00'
       timezone: America/New_York
     open-pull-requests-limit: 10
-    labels:
-      - dependencies
-      - npm
     commit-message:
       prefix: chore
       include: scope
@@ -56,8 +54,9 @@ updates:
         patterns:
           - 'vitest'
           - '@vitest*'
-          # Its matchers plug into Vitest, and each major of it names the
-          # Vitest major it works with.
+          # Its matchers plug into Vitest. The tests load them from
+          # `@testing-library/jest-dom/vitest`, which adds them to the `expect`
+          # of Vitest, so the two are updated in one pull request.
           - '@testing-library/jest-dom'
       vite:
         patterns:
@@ -69,6 +68,8 @@ updates:
           - 'react-dom'
           - '@types/react'
           - '@types/react-dom'
+          # It names the React majors it works with as peer dependencies.
+          - '@testing-library/react'
       dev-dependencies:
         dependency-type: development
         # Keep the family packages out of this group. Dependabot gives a
@@ -91,6 +92,7 @@ updates:
           - 'react-dom'
           - '@types/react'
           - '@types/react-dom'
+          - '@testing-library/react'
         update-types:
           - minor
           - patch
@@ -107,9 +109,6 @@ updates:
       time: '09:00'
       timezone: America/New_York
     open-pull-requests-limit: 5
-    labels:
-      - dependencies
-      - github-actions
     commit-message:
       prefix: chore(ci)
     cooldown:

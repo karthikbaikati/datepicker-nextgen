@@ -200,19 +200,20 @@ untrusted source should cap them first.
   package. No workflow uses an npm token, so a release has no long-lived publishing secret to leak.
   Every version published this way carries a signed provenance attestation linking it to the tag
   and workflow run that built it. The publish fails if the attestation cannot be made.
-- The release workflow refuses a tag that does not match the version in `package.json` or that
-  points at a commit outside `main`. This check catches tagging mistakes. It is not an access
-  control, because GitHub runs the copy of the workflow that is stored in the pushed commit, and
-  npm checks only that a publish comes from a file named `release.yml` in this repository. Anyone
-  who can push to this repository can publish.
+- The release workflow refuses a tag that does not match the version in `package.json`, that
+  points at a commit outside `main`, or whose version is not a plain `X.Y.Z`. This check catches
+  tagging mistakes. It is not an access control, because GitHub runs the copy of the workflow that
+  is stored in the pushed commit, and npm checks only that a publish comes from a file named
+  `release.yml` in this repository. Anyone who can push to this repository can publish.
 - The job that holds publishing rights checks out no code and installs no dependencies. It
   publishes the tarball packed by a separate job that has no publishing rights, and neither job
   restores a dependency cache.
 - Every workflow declares least-privilege `permissions` (`contents: read` at the top level,
-  elevated per job) and pins every action it calls to a full commit SHA. An action that calls
-  another action is updated only to a release that pins that inner action to a commit SHA as well.
-  Checkouts do not leave the job token in the git configuration of the working tree
-  (`persist-credentials: false`).
+  elevated per job) and pins every action it calls to a full commit SHA. One of those actions,
+  `actions/upload-pages-artifact`, calls another action and pins it to a commit SHA as well.
+  Before an action update is merged, the new version is checked for inner actions that are not
+  pinned to a commit SHA. Checkouts do not leave the job token in the git configuration of the
+  working tree (`persist-credentials: false`).
 - `.github/workflows/ci.yml` runs an `audit` job on every push and pull request:
   `npm audit --omit=dev --audit-level=high` for the production tree and
   `npm audit --audit-level=critical` for the whole tree. The package has no runtime dependencies,
@@ -232,9 +233,12 @@ untrusted source should cap them first.
 
 The demo at <https://karthikbaikati.github.io/datepicker-nextgen/> is a static Vite build
 (`demo/`) deployed by `.github/workflows/pages.yml`. That workflow deploys after each successful
-release run started by a tag push, or when it is itself run by hand. A manual run of the release
-workflow is a rehearsal and deploys nothing. Each deploy passes the same lint, typecheck and
-test gates as CI.
+release run started by a tag push, or when it is itself run by hand. It builds only a commit that
+a version tag of this repository points at. A manual run takes a version tag and nothing else, so
+it cannot be pointed at a branch. It also stops when npm does not have that version. These checks
+catch mistakes. They are not an access control, because anyone who can push to this repository
+can move a tag or change the workflow. A manual run of the release workflow is a rehearsal and
+deploys nothing. Each deploy passes the same lint, typecheck and test gates as CI.
 
 - **HTTPS**: `http://` requests receive a `301` to `https://` (verified with `curl -I`). The CSP
   below also carries `upgrade-insecure-requests`.

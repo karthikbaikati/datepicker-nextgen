@@ -13,11 +13,18 @@ on:
   workflow_run:
     workflows: ['Release to npm']
     types: [completed]
-  # Manual deploys, for re-publishing a release or previewing a branch.
+  # A manual run deploys a release again. It takes a version tag and nothing
+  # else, so it cannot deploy a branch or a commit that has no version tag. It
+  # also checks that npm has the version, because a release run that failed
+  # leaves its tag in the repository.
+  #
+  # Start the run from `main`. The github-pages environment accepts deployments
+  # from `main` only, so a run started from another branch or from a tag is
+  # stopped before it builds.
   workflow_dispatch:
     inputs:
-      ref:
-        description: 'Tag, branch or SHA to deploy. Leave empty to deploy the branch the run starts from.'
+      tag:
+        description: 'Version tag to deploy, such as v1.0.1. Leave empty to deploy the highest version tag. Start the run from main.'
         required: false
         default: ''
 
@@ -26,12 +33,14 @@ permissions:
   contents: read
 
 concurrency:
-  # Only a run that deploys joins the shared group. Every finished release run
-  # starts this workflow, including a rehearsal and a failed release. Those runs
-  # deploy nothing, so each gets a group of its own and cannot cancel a deploy
-  # that is in progress. The test is the same as the one on the build job.
+  # Only a run that can deploy joins the shared group. Every finished release
+  # run starts this workflow, including a rehearsal and a failed release. Those
+  # runs deploy nothing, so each gets a group of its own and cannot cancel a
+  # deploy that is in progress. The same goes for a manual run that was not
+  # started from `main`, because it is stopped before it builds. For a release
+  # run the test is the same as the one on the build job.
   group: >-
-    ${{ (github.event_name == 'workflow_dispatch' ||
+    ${{ ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
     (github.event.workflow_run.conclusion == 'success' &&
     github.event.workflow_run.event == 'push' &&
     github.event.workflow_run.head_repository.full_name == github.repository))
@@ -54,35 +63,68 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Resolve the ref to deploy
-        id: ref
-        env:
-          INPUT_REF: ${{ inputs.ref }}
-          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
-        run: |
-          if [ -n "$INPUT_REF" ]; then
-            echo "ref=$INPUT_REF" >> "$GITHUB_OUTPUT"
-          elif [ -n "$RUN_SHA" ]; then
-            echo "ref=$RUN_SHA" >> "$GITHUB_OUTPUT"
-          else
-            echo "ref=" >> "$GITHUB_OUTPUT"
-          fi
-
+      # No `ref` on purpose. This checks out the branch the run started from
+      # and fetches every tag. The next step picks the commit to build from
+      # the version tags of this repository, so the event that started the run
+      # never names the code that gets built.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ steps.ref.outputs.ref }}
+          fetch-depth: 0
           persist-credentials: false
 
-      # A release run points at a commit that carries a version tag. A manual
-      # run may deploy any ref, so this applies to release runs only.
-      - name: Check that the release commit is tagged
-        if: github.event_name == 'workflow_run'
+      # Only a commit that a version tag of this repository points at is ever
+      # built. Pushing a tag takes write access, the same access a release
+      # needs.
+      - name: Select the release to build
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          git fetch --tags --quiet origin
-          if ! git tag --points-at HEAD | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "::error::The commit of the release run carries no version tag."
+          set -euo pipefail
+          version_tag='^v[0-9]+\.[0-9]+\.[0-9]+$'
+
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            # The release run names a commit. That name is used for one thing
+            # only: to look up the version tag that points at it.
+            if [[ ! "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::The release run did not name a commit."
+              exit 1
+            fi
+            tag="$(git tag --points-at "$RELEASE_SHA" 2>/dev/null | grep -E "$version_tag" | sort -V | tail -n 1 || true)"
+            if [ -z "$tag" ]; then
+              echo "::error::No version tag of this repository points at the commit of the release run."
+              exit 1
+            fi
+          else
+            # A manual run. The github-pages environment accepts deployments
+            # from main only, so a run from anywhere else stops here.
+            if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "::error::Start this run from main. The github-pages environment accepts deployments from main only."
+              exit 1
+            fi
+            if [ -n "$INPUT_TAG" ]; then
+              if [[ ! "$INPUT_TAG" =~ $version_tag ]]; then
+                echo "::error::The tag must look like v1.2.3."
+                exit 1
+              fi
+              tag="$INPUT_TAG"
+            else
+              tag="$(git tag --list --sort=-version:refname | grep -E "$version_tag" | head -n 1 || true)"
+              if [ -z "$tag" ]; then
+                echo "::error::This repository has no version tag to deploy."
+                exit 1
+              fi
+            fi
+          fi
+
+          if ! git rev-parse --verify --quiet "refs/tags/$tag^{commit}" > /dev/null; then
+            echo "::error::Tag $tag does not exist in this repository."
             exit 1
           fi
+
+          git checkout --quiet --detach "refs/tags/$tag"
+          echo "Building the demo for $tag at commit $(git rev-parse HEAD)."
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -90,6 +132,30 @@ jobs:
           # No dependency cache for a build that goes straight to the public
           # site.
           package-manager-cache: false
+
+      # A version tag can exist without a release, because a release run that
+      # failed leaves its tag in the repository. A manual run therefore checks
+      # that the tag matches the version in package.json and that npm has that
+      # version, so the demo never shows a version that nobody can install.
+      # After a release run both are already known. The release workflow
+      # checked the tag, and its run only succeeds when the publish job did.
+      - name: Check that npm has the version
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          name="$(jq -r .name package.json)"
+          version="$(jq -r .version package.json)"
+          tags="$(git tag --points-at HEAD)"
+          if ! grep -Fxq "v$version" <<< "$tags"; then
+            echo "::error::No tag named v$version points at this commit. The tag has to match the version in package.json."
+            exit 1
+          fi
+          published="$(npm view "$name@$version" version --registry https://registry.npmjs.org 2> /dev/null || true)"
+          if [ "$published" != "$version" ]; then
+            echo "::error::npm does not confirm that $name $version is published. The demo shows published versions only. If the release run for this tag failed, enter the tag of the last published release."
+            exit 1
+          fi
+          echo "$name $version is on npm."
 
       # No dependency in this toolchain needs its install script, so none of
       # them is allowed to run one.

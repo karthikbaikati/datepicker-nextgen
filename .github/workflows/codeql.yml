@@ -46,9 +46,10 @@ jobs:
           languages: ${{ matrix.language }}
           # Both languages are read from source. Nothing is built.
           build-mode: ${{ matrix.build-mode }}
-          # The default suite plus lower-precision security queries. The code
-          # base is small, so the extra noise is cheap and the extra coverage
-          # is worth it for a library that renders user-controlled strings.
+          # The default suite plus lower-precision security queries, for both
+          # languages. The code base is small, so the extra noise is cheap. The
+          # extra coverage is worth it for a library that renders
+          # user-controlled strings and for workflows that publish to npm.
           queries: security-extended
 
       - name: Perform CodeQL analysis
