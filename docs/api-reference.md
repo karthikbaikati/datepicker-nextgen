@@ -44,13 +44,13 @@ Accepted by `createDatePicker()` (core and vanilla), `useDatePicker()`, `<DatePi
 
 ### Mode and value
 
-| Option           | Type                                                                            | Default            | Description                                                                                         |
-| ---------------- | ------------------------------------------------------------------------------- | ------------------ | --------------------------------------------------------------------------------------------------- |
-| `mode`           | `'single' \| 'range' \| 'multiple' \| 'week' \| 'month' \| 'quarter' \| 'year'` | `'single'`         | What a click selects.                                                                               |
-| `defaultValue`   | `ValueInput`                                                                    | `null`             | Uncontrolled initial selection.                                                                     |
-| `value`          | `ValueInput`                                                                    | —                  | Controlled selection. When set, the engine never mutates its own value; feed changes back yourself. |
-| `rangeSemantics` | `'nights' \| 'days'`                                                            | `'nights'`         | How a range's length is counted. Sep 4 → Sep 25 is 21 nights or 22 days.                            |
-| `valueAdapter`   | `ValueAdapter<unknown>`                                                         | `plainDateAdapter` | Shape returned by `engine.getValue()`. Does **not** change what `onChange` receives.                |
+| Option           | Type                                                                            | Default            | Description                                                                                       |
+| ---------------- | ------------------------------------------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------- |
+| `mode`           | `'single' \| 'range' \| 'multiple' \| 'week' \| 'month' \| 'quarter' \| 'year'` | `'single'`         | What a click selects.                                                                             |
+| `defaultValue`   | `ValueInput`                                                                    | `null`             | Uncontrolled initial selection.                                                                   |
+| `value`          | `ValueInput`                                                                    | —                  | Controlled selection. The engine never changes its dates, so feed changes back. Times: see below. |
+| `rangeSemantics` | `'nights' \| 'days'`                                                            | `'nights'`         | How a range's length is counted. Sep 4 → Sep 25 is 21 nights or 22 days.                          |
+| `valueAdapter`   | `ValueAdapter<unknown>`                                                         | `plainDateAdapter` | Shape returned by `engine.getValue()`. Does **not** change what `onChange` receives.              |
 
 ### Callbacks
 
@@ -110,11 +110,14 @@ modes use both. A default outside `minTime` and `maxTime` is moved to the neares
 that is not a time of day is ignored. Taking a date out of the selection adds no time.
 
 A value from `value`, `defaultValue` or `setValue` gets no default. When it carries no `times`, the
-picker keeps the times it already has. An empty value drops them, as `clear()` does, and a value with
-`times: { start: null, end: null }` removes them. A host that controls the value can therefore store
-the dates alone. The picker keeps the time, and a default shows once the host passes the picked date
-back. When the controlled value carries `times`, the host decides about them as it does about the
-dates.
+picker keeps the time that was chosen, or the default that was applied. An empty value that removes
+the selected dates drops it, as `clear()` does, and so does `setValue(null)`. A value with
+`times: { start: null, end: null }` removes it in any case.
+
+A host that controls the value can therefore store the dates alone. The picker keeps the time, and a
+default shows once the host passes the picked date back. When the user takes the last date out, the
+time stays for the next date. When the controlled value carries `times`, the host decides about them
+as it does about the dates, and they leave with that value.
 
 With `withSeconds` the time row lists the seconds from 00 to 59. Without it a time chosen in the row
 is a whole minute. In React the name of the field comes from the `secondLabel` prop of `TimePicker`,

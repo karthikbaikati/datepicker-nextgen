@@ -133,6 +133,13 @@ describe('TimePicker: seconds', () => {
     expect(blocked(part('second'))).toHaveLength(58);
   });
 
+  it('reads bounds that leave out the minute and the second as whole hours', () => {
+    const time = { ...SECONDS, minTime: { hour: 9 }, maxTime: { hour: 17 } } as TimeOptions;
+    mount({ time });
+    expect(blocked(part('hour'))).toHaveLength(15);
+    expect(blocked(part('hour'))).not.toContain('17');
+  });
+
   it('takes the name of the field from a prop', () => {
     render(
       <DatePickerProvider today={TODAY} locale="en-US">

@@ -206,8 +206,9 @@ Give `defaultValue` — or nothing — and the engine owns the selection.
 
 ### Controlled
 
-Give `value` and the engine **never mutates its own selection**; it only reports what the user
-tried to do. You must feed the new value back.
+Give `value` and the engine **never changes the dates itself**. It only reports what the user tried
+to do. You must feed the new value back. Times work the same way when your value carries `times`.
+When it carries none, the picker keeps the chosen time itself.
 
 ```tsx
 const [range, setRange] = useState<DateRangeInput>({ start: null, end: null });

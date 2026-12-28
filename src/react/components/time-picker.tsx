@@ -12,7 +12,7 @@ import type { ChangeEvent, HTMLAttributes, ReactNode } from 'react';
 
 import { localeUses12Hour } from '../../core/intl';
 import { plainDate, plainTime, timeToMinutes, toDate } from '../../core/plain-date';
-import { boundTime, ownTimes } from '../../core/time';
+import { boundTime, completeTime, ownTimes } from '../../core/time';
 import type { ActiveField, PlainTime, TimeOptions } from '../../core/types';
 import { useDatePickerContext } from '../context';
 import { ownField, ownProps } from '../own-props';
@@ -149,8 +149,8 @@ export const TimePicker = forwardRef<HTMLDivElement, TimePickerProps>(function T
       ? localeUses12Hour(snapshot.locale)
       : hourCycle;
 
-  const minMinute = minTime ? timeToMinutes(minTime) : 0;
-  const maxMinute = maxTime ? timeToMinutes(maxTime) : DAY_END_MINUTE;
+  const minMinute = minTime ? timeToMinutes(completeTime(minTime)) : 0;
+  const maxMinute = maxTime ? timeToMinutes(completeTime(maxTime)) : DAY_END_MINUTE;
 
   const meridiem = useMemo(() => meridiemWords(snapshot.locale), [snapshot.locale]);
 

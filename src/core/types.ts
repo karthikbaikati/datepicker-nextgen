@@ -501,7 +501,10 @@ export interface EngineOptions extends DateConstraints {
   mode?: SelectionMode;
   /** Uncontrolled initial value. */
   defaultValue?: ValueInput;
-  /** Controlled value. When set, the engine never mutates its own value. */
+  /**
+   * Controlled value. When set, the engine never changes the dates itself. It keeps the
+   * times itself when the value carries none.
+   */
   value?: ValueInput;
   onChange?: (value: SelectionValue, meta: ChangeMeta) => void;
   /** Fires only when a selection is *complete* (both ends of a range, etc.). */

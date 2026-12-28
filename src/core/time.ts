@@ -27,9 +27,25 @@ export function ownTimes(value: SelectionValue): SelectionValue['times'] {
   return fromObjectPrototype(value, 'times') ? undefined : value.times;
 }
 
-/** Keeps a time inside `minTime` and `maxTime`. */
+/**
+ * `time` with 0 for a minute or a second that a host without types left out. A time that
+ * has all its fields comes back as it is.
+ */
+export function completeTime(time: PlainTime): PlainTime {
+  const read = (part: keyof PlainTime): number | undefined =>
+    fromObjectPrototype(time, part) ? undefined : time[part];
+  const hour = read('hour') ?? Number.NaN;
+  const minute = read('minute') ?? 0;
+  const second = read('second') ?? 0;
+  const isComplete = hour === time.hour && minute === time.minute && second === time.second;
+  return isComplete ? time : { hour, minute, second };
+}
+
+/** Keeps a time inside `minTime` and `maxTime`. One that is inside comes back as it is. */
 export function boundTime(time: PlainTime, options: TimeOptions | null | undefined): PlainTime {
-  return clampTime(time, timeOption(options, 'minTime'), timeOption(options, 'maxTime'));
+  const min = timeOption(options, 'minTime');
+  const max = timeOption(options, 'maxTime');
+  return clampTime(completeTime(time), min && completeTime(min), max && completeTime(max));
 }
 
 function isWholeUpTo(value: unknown, max: number): boolean {
@@ -43,7 +59,6 @@ export function isTimeOfDay(time: PlainTime): boolean {
 
 /**
  * The time a picked date gets when it has none, kept inside `minTime` and `maxTime`.
- * A host without types may leave out the minute and the second, which then count as 0.
  * A default that is not a time of day is ignored.
  */
 export function defaultTime(
@@ -52,14 +67,8 @@ export function defaultTime(
 ): PlainTime | null {
   const time = timeOption(options, key);
   if (typeof time !== 'object' || time === null) return null;
-  const read = (part: keyof PlainTime): number | undefined =>
-    fromObjectPrototype(time, part) ? undefined : time[part];
-  const picked: PlainTime = {
-    hour: read('hour') ?? Number.NaN,
-    minute: read('minute') ?? 0,
-    second: read('second') ?? 0,
-  };
-  return isTimeOfDay(picked) ? boundTime(picked, options) : null;
+  const complete = completeTime(time);
+  return isTimeOfDay(complete) ? boundTime(complete, options) : null;
 }
 
 /**

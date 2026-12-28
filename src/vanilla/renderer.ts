@@ -1322,7 +1322,8 @@ export function createRenderer(doc: Document, config: RenderConfig = {}): DatePi
     if (select.value === key) return;
     select.value = key;
     if (!value || select.value === key || !isTimeOfDay(value)) return;
-    entry.extra = timeListOption(value, label(value));
+    // Like the other options it names a whole minute, so its text cannot go stale.
+    entry.extra = timeListOption(value, label({ ...value, second: 0 }));
     // `HH:MM` texts sort like the times they stand for. The first option is empty.
     const later = Array.from(select.options).find((option) => option.value > key);
     select.insertBefore(entry.extra, later ?? null);

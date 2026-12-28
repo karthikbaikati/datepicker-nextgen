@@ -79,7 +79,7 @@ import {
   withTimes,
   type SelectionResult,
 } from './selection';
-import { boundTime, defaultTime, ownTimes, timeOption } from './time';
+import { boundTime, completeTime, defaultTime, ownTimes, timeOption } from './time';
 import type {
   ActiveField,
   CalendarSnapshot,
@@ -196,10 +196,10 @@ interface EngineState {
   activeField: ActiveField;
   anchor: PlainDate | null;
   /**
-   * The value a controlled host was told about and has not passed back yet. A host that
-   * stores only the dates passes them back without the times.
+   * The values a controlled host was told about and has not passed back yet, oldest first.
+   * A host that stores only the dates passes them back without the times.
    */
-  reported: SelectionValue | null;
+  reported: readonly SelectionValue[];
   /** Whether the controlled value of the host carries times. If not, the picker keeps them. */
   hostKeepsTimes: boolean;
   announcement: string;
@@ -331,16 +331,12 @@ function readDate(input: DateInput): PlainDate | null {
 
 /**
  * A frozen copy of a time. A host object is neither stored nor frozen, so the host stays
- * free to reuse or change it. A host without types may leave out the minute and the
- * second, which then count as 0.
+ * free to reuse or change it.
  */
 function sealTime(time: PlainTime | null): PlainTime | null {
   if (!time) return null;
-  return Object.freeze({
-    hour: time.hour,
-    minute: time.minute ?? 0,
-    second: time.second ?? 0,
-  });
+  const { hour, minute, second } = completeTime(time);
+  return Object.freeze({ hour, minute, second });
 }
 
 /**
@@ -394,6 +390,9 @@ function normalizeBounded(input: ValueInput, mode: SelectionMode): SelectionValu
   // Clamping can fold two absurd dates onto one day; a second pass re-sorts and de-duplicates.
   return sealValue(bounded === value ? value : normalizeValueInput(bounded, mode));
 }
+
+/** The most reported values that wait for a controlled host, which may refuse them all. */
+const MAX_REPORTED = 8;
 
 /** `value` with `times`, unless it carries times of its own. */
 function withHeldTimes(value: SelectionValue, times: SelectionValue['times']): SelectionValue {
@@ -449,7 +448,7 @@ export class DatePickerEngine implements DatePickerEngineApi {
       view: 'day',
       activeField: pending ? 'end' : 'start',
       anchor: pending ? value.range.start : null,
-      reported: null,
+      reported: [],
       hostKeepsTimes: settings.controlledValue && ownTimes(value) !== undefined,
       announcement: '',
     };
@@ -1317,31 +1316,37 @@ export class DatePickerEngine implements DatePickerEngineApi {
   private store(next: SelectionValue): void {
     const st = this.state;
     const wait = this.settings.controlledValue && (st.hostKeepsTimes || !sameDates(next, st.value));
-    st.reported = wait ? next : null;
+    st.reported = wait ? [...st.reported.slice(1 - MAX_REPORTED), next] : [];
     if (!wait) st.value = next;
   }
 
-  /** Stores the controlled value of the host, with the times of the picker if it has none. */
+  /**
+   * Stores the controlled value of the host. When it carries no times, the times come from
+   * the picker:
+   *
+   * - The host passes back dates it was told about. The times reported with them come
+   *   along, a default time included. A host may answer several picks late, in order.
+   * - The host sets other dates. The times the picker keeps stay. Those that came with the
+   *   last value of the host go with it, and an emptied selection has none, as after `clear`.
+   */
   private takeHostValue(): void {
     const st = this.state;
     const next = normalizeBounded(this.options.value ?? null, this.settings.mode);
+    let times: SelectionValue['times'];
+    let answered = st.reported.length - 1;
+    while (answered >= 0 && !sameDates(next, st.reported[answered] ?? next)) answered -= 1;
+    const accepted = st.reported[answered];
+    if (accepted) {
+      times = ownTimes(accepted);
+      st.reported = st.reported.slice(answered + 1);
+    } else {
+      const emptied = isSelectionEmpty(next) && !isSelectionEmpty(st.value);
+      if (!st.hostKeepsTimes && !emptied) times = ownTimes(st.value);
+      // A host that draws its old value again may still decide. One that moved on refused.
+      if (!sameDates(next, st.value)) st.reported = [];
+    }
     st.hostKeepsTimes = ownTimes(next) !== undefined;
-    // The host took what it was told about, so the times reported with it come along. That
-    // includes a default time, which a host that refused the pick must not get.
-    const accepted = st.reported !== null && sameDates(next, st.reported) ? st.reported : null;
-    if (accepted) st.reported = null;
-    st.value = accepted
-      ? withHeldTimes(next, ownTimes(accepted))
-      : withHeldTimes(next, this.heldTimes(next));
-  }
-
-  /**
-   * The times that stay with a host value that carries none. A host that empties the
-   * selection drops them, as `clear` does.
-   */
-  private heldTimes(next: SelectionValue): SelectionValue['times'] {
-    const { value } = this.state;
-    return isSelectionEmpty(next) && !isSelectionEmpty(value) ? undefined : ownTimes(value);
+    st.value = withHeldTimes(next, times);
   }
 
   /**
@@ -1370,7 +1375,8 @@ export class DatePickerEngine implements DatePickerEngineApi {
 
   private normalizeIncoming(input: ValueInput): SelectionValue {
     const next = normalizeBounded(input, this.settings.mode);
-    return withHeldTimes(next, this.heldTimes(next));
+    // An empty value drops the times, as `clear` does.
+    return isSelectionEmpty(next) ? next : withHeldTimes(next, ownTimes(this.state.value));
   }
 
   /** Re-derive the half-picked range state after a value arrives from outside. */

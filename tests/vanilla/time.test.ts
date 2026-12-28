@@ -278,6 +278,17 @@ describe('time row: the clock', () => {
     expect(textOf(list(host), '10:10')).toBe('10h10');
   });
 
+  it('names whole minutes, also for a formatter that prints the second', () => {
+    const time = ({ hour, minute, second }: PlainTime): string => `${hour}:${minute}:${second}`;
+    const { instance, host } = mount({
+      time: { enabled: true, withSeconds: true },
+      formatters: { time },
+    });
+    instance.engine.setTime('start', plainTime(10, 10, 5));
+    choose(seconds(host), '42');
+    expect(textOf(list(host), '10:10')).toBe('10:10:0');
+  });
+
   it('changes with the locale', () => {
     const { instance, host } = mount({ time: { enabled: true } });
     instance.update({ locale: 'de-DE' });

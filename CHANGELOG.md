@@ -35,9 +35,12 @@ update.
   value it stored and reported had no time.
 - A controlled picker whose host stores only the dates shows a time as soon as it is chosen. Before,
   the time row could stay as it was until the host passed another date.
-- An empty value from the host drops the times, as `clear()` does. Before, the time row kept the time
-  of the selection that was emptied.
-- A time that leaves out the minute or the second is stored with 0 in its place.
+- An empty value from the host that removes the selected dates drops the times, as `clear()` does.
+  Before, the time row kept the time of the selection that was emptied.
+- A controlled value without `times` no longer gets the times of an earlier value of the host. Before,
+  it got those of the first value.
+- A time, `minTime` or `maxTime` that leaves out the minute or the second counts as 0 there. Before,
+  the comparison with the bounds failed, and any time could become `maxTime`.
 - The vanilla time list follows the locale when `time.use12Hours` is not set, as the option
   documents. Before, it always showed a 12-hour clock.
 - The vanilla time list shows a chosen time that `minuteStep` leaves out, such as 10:10 with a step

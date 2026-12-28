@@ -482,6 +482,33 @@ describe('times: a host that refuses a pick', () => {
     expect(timesOf(picker)?.start).toEqual(TEN);
   });
 
+  it('leaves no default behind once the host moved on', () => {
+    const picker = engine({ mode: 'single', value: sep(1) });
+    picker.select(sep(20));
+    picker.setOptions({ value: sep(2) });
+    picker.setOptions({ value: sep(20) });
+    expect(timesOf(picker)).toBeUndefined();
+  });
+
+  it('gives each pick its times when the host answers late and in order', () => {
+    const picker = engine({ mode: 'range', value: null });
+    picker.parseInput('Sep 10 to Sep 14');
+    picker.setOptions({ value: { start: sep(10), end: null } });
+    expect(timesOf(picker)).toEqual({ start: TEN, end: null });
+    picker.setOptions({ value: { start: sep(10), end: sep(14) } });
+    expect(timesOf(picker)).toEqual({ start: TEN, end: NOON });
+  });
+
+  it('remembers the last picks of a host that refuses them all', () => {
+    const picker = engine({ mode: 'single', value: sep(1) });
+    for (let date = 2; date <= 30; date += 1) picker.select(sep(date));
+    picker.setOptions({ value: sep(2) });
+    expect(timesOf(picker)).toBeUndefined();
+    for (let date = 3; date <= 30; date += 1) picker.select(sep(date));
+    picker.setOptions({ value: sep(30) });
+    expect(timesOf(picker)?.start).toEqual(TEN);
+  });
+
   it('keeps the time that is chosen before the host accepts', () => {
     const picker = engine({ mode: 'single', value: sep(1) });
     picker.select(sep(20));
@@ -521,6 +548,20 @@ describe('times: a host that stores the times', () => {
     expect(timesOf(picker)?.start).toEqual(NOON);
   });
 
+  // Another record that has no time must not show the time of the record before it.
+  it('takes its times along when it moves on to a value without any', () => {
+    const picker = engine({ mode: 'range', value: booking(1, 14) });
+    picker.setOptions({ value: { start: sep(5), end: sep(7) } });
+    expect(timesOf(picker)).toBeUndefined();
+  });
+
+  it('keeps the times when it passes back only the dates of a pick', () => {
+    const picker = engine({ mode: 'range', value: booking(1, 14) });
+    picker.select(sep(20));
+    picker.setOptions({ value: { start: sep(20), end: null } });
+    expect(timesOf(picker)).toEqual({ start: TWO, end: plainTime(16, 0) });
+  });
+
   it('keeps the times on screen for a preset, not those of an earlier value', () => {
     const onChange = vi.fn<OnChange>();
     const picker = engine({ mode: 'range', value: null, presets: [stay], onChange });
@@ -552,10 +593,31 @@ describe('times: values that carry none', () => {
     expect(timesOf(picker)).toBeUndefined();
   });
 
+  it('drops a time that has no date when the value is emptied', () => {
+    const picker = engine({ mode: 'single' });
+    picker.setTime('start', TWO);
+    picker.setValue(null);
+    expect(timesOf(picker)).toBeUndefined();
+  });
+
   it('reads a minute and a second that a host leaves out as 0', () => {
     const picker = engine({ mode: 'single' });
     picker.setTime('start', Object.freeze({ hour: 14 }) as PlainTime);
     expect(timesOf(picker)?.start).toEqual(TWO);
+    polluting('second', 42, () => {
+      picker.setTime('end', { hour: 12, minute: 0 } as PlainTime);
+    });
+    expect(timesOf(picker)?.end).toEqual(NOON);
+  });
+
+  it('compares a time or a bound with parts left out as if they were 0', () => {
+    const time = { minTime: { hour: 10 }, maxTime: { hour: 14 } } as TimeOptions;
+    const picker = engine({ mode: 'single' }, time);
+    const set = (hour: number): PlainTime | null | undefined => {
+      picker.setTime('start', { hour } as PlainTime);
+      return timesOf(picker)?.start;
+    };
+    expect([set(9), set(12), set(15)]).toEqual([TEN, NOON, TWO]);
   });
 });
 

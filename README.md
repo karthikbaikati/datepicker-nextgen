@@ -626,7 +626,7 @@ RTL, Next.js App Router, URL-synced dashboard ranges, and Testing Library.
 | Next.js says a React hook only works in a Client Component        | The React component is interactive.                                                                                                                                                | Put `'use client'` at the top of the file that renders `<DatePicker>`. `datepicker-nextgen/core` is pure and safe to import from a server component.                                                                                           |
 | SSR hydration warning about the visible month                     | The server's "today" is the server's timezone; the browser's is the user's.                                                                                                        | Pass an explicit `timeZone="America/New_York"`, or an explicit `today`. Both are engine options, so they work in every binding.                                                                                                                |
 | `--dpng-*` overrides silently do nothing                          | The defaults are declared **on `.dpng` itself**, and a declaration on an element always beats a value inherited from an ancestor — whatever the ancestor's specificity.            | Target the picker root, not a wrapper (see below).                                                                                                                                                                                             |
-| Setting `value` makes the picker feel frozen                      | `value` puts the engine in controlled mode: it never mutates its own value and waits for you to pass a new one.                                                                    | Use `defaultValue` for uncontrolled, or wire `onChange` back into `value`.                                                                                                                                                                     |
+| Setting `value` makes the picker feel frozen                      | `value` puts the engine in controlled mode: it never changes the dates itself and waits for a new value.                                                                           | Use `defaultValue` for uncontrolled, or wire `onChange` back into `value`.                                                                                                                                                                     |
 | `<nextgen-date-picker>` ignores an option you set as an attribute | Only the fifty flat options are observed attributes. The rich ones — functions, formatters, custom presets — have no sensible attribute form and are properties instead.           | Assign the property: `el.dayMeta = …`, `el.presets = …`, `el.labels = …`, or `el.options = { … }` for a patch. (`value` _is_ observed: writing the attribute applies the new selection, and so do `el.value = …` and `el.picker.setValue(…)`.) |
 | Importing only `useDatePicker` did not shrink the bundle          | The React entry is one chunk; the hook carries the components with it.                                                                                                             | Import from `datepicker-nextgen/core` and drive the engine yourself — see [Bundle size](#bundle-size).                                                                                                                                         |
 
@@ -665,10 +665,10 @@ Measured by installing the packed tarball and bundling it with esbuild — `--bu
 
 | You import                                           | gzip    |
 | ---------------------------------------------------- | ------- |
-| `createDatePicker` from `datepicker-nextgen/core`    | 23.2 kB |
-| everything from `datepicker-nextgen/core`            | 25.5 kB |
-| `createDatePicker` from `datepicker-nextgen/vanilla` | 33.2 kB |
-| `DatePicker` from `datepicker-nextgen`               | 34.3 kB |
+| `createDatePicker` from `datepicker-nextgen/core`    | 23.5 kB |
+| everything from `datepicker-nextgen/core`            | 25.8 kB |
+| `createDatePicker` from `datepicker-nextgen/vanilla` | 33.5 kB |
+| `DatePicker` from `datepicker-nextgen`               | 34.5 kB |
 | `styles.css`                                         | 19.3 kB |
 
 Two honest caveats about those numbers:
