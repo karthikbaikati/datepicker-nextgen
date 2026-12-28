@@ -10,7 +10,7 @@ public API; renaming one is a breaking change.
 
 ## [Unreleased]
 
-No change to the published code. These entries cover how the package is built and released.
+No change in behaviour. These entries cover how the package is built and released.
 
 ### Security
 
