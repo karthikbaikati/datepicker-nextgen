@@ -15,7 +15,7 @@ npm ci
 npm run dev
 ```
 
-Node 18+ (CI runs 20, 22 and 24). No other tooling required.
+Node 22 or newer. CI runs 22, 24 and 26. No other tooling required.
 
 | Script                            | What it does                                                        |
 | --------------------------------- | ------------------------------------------------------------------- |
@@ -195,15 +195,50 @@ Security issues: follow [SECURITY.md](./SECURITY.md), not the public tracker.
 
 ## Releasing
 
-Maintainers only.
+Maintainers only. `main` is protected, so a release is two steps: a pull request that sets the
+version, then a tag on the merged commit.
 
-1. Update `CHANGELOG.md` — Keep a Changelog format, newest section first.
-2. Bump the version: `npm version <patch|minor|major>` (this creates the `vX.Y.Z` tag).
-3. `git push --follow-tags`.
-4. The `Release to npm` workflow runs `npm run verify`, publishes with provenance
-   (`npm publish --provenance`), and opens a GitHub release with generated notes.
-5. `Deploy demo to GitHub Pages` then runs automatically, building the demo from the
-   released commit and publishing it.
+1. On a branch, update `CHANGELOG.md` (Keep a Changelog format, newest section first) and set the
+   version with `npm version <patch|minor|major> --no-git-tag-version`. Open a pull request and
+   merge it once CI passes.
+2. Tag the merged commit on `main` and push the tag:
+   `git switch main && git pull && git tag vX.Y.Z && git push origin vX.Y.Z`.
+3. The `Release to npm` workflow checks that the tag matches the version in `package.json`, that
+   the version is a plain `X.Y.Z` and that the tagged commit is on `main`. It then runs
+   `npm run verify`, packs the tarball, publishes it to npm and opens a GitHub release with
+   generated notes.
+4. `Deploy demo to GitHub Pages` then runs automatically, building the demo from the released
+   commit and publishing it.
+
+Running `Release to npm` by hand from the Actions tab is a rehearsal. It runs the checks and packs
+the tarball, then stops before publishing.
+
+The workflow publishes to the `latest` tag only. Prerelease versions and backports of an older
+release line are not supported.
+
+### How a release authenticates
+
+The workflow publishes through npm trusted publishing. npm accepts the publish because it comes
+from `release.yml` in this repository, so no workflow uses an npm token. npm attaches a signed
+provenance attestation to every version published this way.
+
+The trusted publisher is created on npmjs.com, in the package settings under Trusted Publisher:
+provider GitHub Actions, organization or user `karthikbaikati`, repository `datepicker-nextgen`,
+workflow filename `release.yml`, environment name left empty, and `npm publish` ticked under
+allowed actions. Without that tick a new trusted publisher can only stage a package.
+
+npm expires a new trusted publisher that has not completed a publish within 48 hours of being
+created. Create it on the day of the first release that uses it. After that first publish it no
+longer expires. npm does not check the values when they are saved, so a typo or an expired entry
+only shows up as a failed `Publish to npm` job. The log usually shows a 404 Not Found from the
+registry and does not mention trusted publishing. To recover, delete the entry on npmjs.com,
+create it again and choose "Re-run failed jobs" on the run in the Actions tab. The tag does not
+need to be pushed again. The packed tarball is kept for 7 days. After that, choose "Re-run all
+jobs" instead. GitHub allows a re-run for 30 days after the first run.
+
+The job that publishes does not check out the repository and does not install dependencies. It
+receives the packed tarball from the job that ran the checks. No linter, test runner or bundler
+ever runs with permission to publish.
 
 ### Why the demo follows releases, not `main`
 
@@ -211,8 +246,13 @@ The demo is a shop window for the published package. If it deployed from `main` 
 show unreleased behaviour — someone sees a feature on the site, runs `npm i`, and does not
 get it. Deploying from the released commit keeps the two in step.
 
-To preview `main`, or to redeploy a release, run `Deploy demo to GitHub Pages` manually from
-the Actions tab; it takes an optional tag, branch or SHA.
+To redeploy a release, run `Deploy demo to GitHub Pages` manually from the Actions tab. Start the
+run from `main`, because the `github-pages` environment accepts deployments from `main` only. The
+run takes an optional version tag such as `v1.0.1`. With the field left empty it takes the
+highest version tag in the repository. The run builds only a commit that a version tag points at,
+so it cannot preview a branch. It also stops when npm does not have the version. If the release
+run for the newest tag failed, enter the tag of the last published release. Use `npm run dev` to
+look at unreleased work.
 
 A note on the trigger: the Pages workflow keys off `workflow_run`, not `release: [published]`.
 The release is created by the release workflow using `GITHUB_TOKEN`, and GitHub deliberately

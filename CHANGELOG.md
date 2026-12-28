@@ -10,6 +10,27 @@ public API; renaming one is a breaking change.
 
 ## [Unreleased]
 
+No change to the published code. These entries cover how the package is built and released.
+
+### Security
+
+- Releases are published through npm trusted publishing. No workflow uses an npm token.
+- The release workflow refuses a tag that does not match the version in `package.json`, that
+  points at a commit outside `main`, or whose version is not a plain `X.Y.Z`. The job that
+  publishes runs no project code and installs no dependencies.
+- CI and release builds install dependencies with install scripts turned off.
+- The demo deploys after a release run that a tag push started in this repository, or when its
+  workflow is run by hand. Either way it builds only a commit that a version tag of this
+  repository points at. A manual run no longer takes a branch or a commit, and it stops when npm
+  does not have the version.
+- CodeQL scans the workflow files as well as the source.
+- `scripts/check.mjs` runs the installed TypeScript compiler directly and no longer goes through
+  `npx`.
+
+### Changed
+
+- CI runs on Node 22, 24 and 26. Node 20 reached end of life in April 2026.
+
 ## [1.0.1] - 2026-09-08
 
 Hardening release. No API changes; a few inputs that were previously accepted are now bounded or

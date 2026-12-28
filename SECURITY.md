@@ -6,10 +6,8 @@ Report security issues privately through GitHub's
 [private vulnerability reporting](https://github.com/karthikbaikati/datepicker-nextgen/security/advisories/new)
 rather than the public issue tracker. You will get a first response within 72 hours.
 
-That advisory link only accepts reports while private vulnerability reporting is switched on for
-the repository (Settings → Advanced Security → Private vulnerability reporting). GitHub leaves it
-off by default; if the link shows a 404 or refuses the form, the setting has not been enabled and
-no report can be filed through it until it is.
+If that form is unavailable, email **karthik.baikati@gmail.com** with the subject
+`datepicker-nextgen security`. Please do not describe a vulnerability in a public issue.
 
 ## Supported versions
 
@@ -194,34 +192,53 @@ untrusted source should cap them first.
 - Zero runtime dependencies; the tarball (`files` in `package.json`, verified with
   `npm pack --dry-run`) contains only `dist/`, `README.md`, `LICENSE`,
   `THIRD-PARTY-NOTICES.md`, `CHANGELOG.md` and `package.json`.
-- `package-lock.json` is committed and every workflow installs with `npm ci`.
-- Releases are published with `npm publish --provenance` from `.github/workflows/release.yml`,
-  so every version on npm carries a signed attestation linking it to the tag and workflow run
-  that built it. The only secret in the project, `NPM_TOKEN`, lives in GitHub Actions secrets and
-  is exposed to that single step.
+- `package-lock.json` is committed and every workflow installs with `npm ci --ignore-scripts`, so
+  the installed tree is exactly the reviewed one and no dependency can run an install script in CI
+  or in a release build.
+- Releases are published from `.github/workflows/release.yml` through npm trusted publishing. npm
+  exchanges the workflow's OIDC identity for a short-lived credential that can publish this one
+  package. No workflow uses an npm token, so a release has no long-lived publishing secret to leak.
+  Every version published this way carries a signed provenance attestation linking it to the tag
+  and workflow run that built it. The publish fails if the attestation cannot be made.
+- The release workflow refuses a tag that does not match the version in `package.json`, that
+  points at a commit outside `main`, or whose version is not a plain `X.Y.Z`. This check catches
+  tagging mistakes. It is not an access control, because GitHub runs the copy of the workflow that
+  is stored in the pushed commit, and npm checks only that a publish comes from a file named
+  `release.yml` in this repository. Anyone who can push to this repository can publish.
+- The job that holds publishing rights checks out no code and installs no dependencies. It
+  publishes the tarball packed by a separate job that has no publishing rights, and neither job
+  restores a dependency cache.
 - Every workflow declares least-privilege `permissions` (`contents: read` at the top level,
-  elevated per job) and pins every action to a full commit SHA.
+  elevated per job) and pins every action it calls to a full commit SHA. One of those actions,
+  `actions/upload-pages-artifact`, calls another action and pins it to a commit SHA as well.
+  Before an action update is merged, the new version is checked for inner actions that are not
+  pinned to a commit SHA. Checkouts do not leave the job token in the git configuration of the
+  working tree (`persist-credentials: false`).
 - `.github/workflows/ci.yml` runs an `audit` job on every push and pull request:
   `npm audit --omit=dev --audit-level=high` for the production tree and
-  `npm audit --audit-level=critical` for the whole tree. At the time of writing
-  `npm audit --omit=dev` reports 0 vulnerabilities and the full tree reports **3 moderate**
-  advisories, all one issue: GHSA-82fw-gwwq-j7x9, a path-traversal / arbitrary-file-read in
-  `@vitest/mocker`, reported through `vitest`, `@vitest/mocker` and `@vitest/coverage-v8`
-  (installed at 3.2.7). The advisory's vulnerable range is `>=2.1.0 <4.1.11`, and the fix
-  `npm audit` offers is `vitest@5.0.0`, a semver-major upgrade, which is why it has not been
-  applied by a routine bump. The test runner never ships and is only reachable by someone who
-  can already run the test suite locally.
+  `npm audit --audit-level=critical` for the whole tree. The package has no runtime dependencies,
+  so the production tree is empty and the first gate has nothing to report. The development
+  tooling (the linter, the test runner, the bundler) is not part of the published package. An
+  advisory against it is fixed by updating the tool, and a critical one fails CI until that
+  update lands.
 - `.github/workflows/codeql.yml` runs CodeQL with the `security-extended` query suite on every
-  push to `main`, every pull request and weekly.
-- `.github/dependabot.yml` opens weekly update PRs for npm packages and GitHub Actions; the SHA
-  pins are updated by the same PRs.
+  push to `main`, every pull request and weekly. It scans the source and the workflow files.
+- `.github/dependabot.yml` opens weekly update PRs for npm packages and GitHub Actions, and the
+  same PRs update the SHA pins. A release must be seven days old before it is proposed, which
+  keeps most compromised releases out of the tree because they are usually removed within days.
+  Security updates are not delayed.
 - Git history has been scanned for committed secrets; none were found.
 
 ## The demo site
 
 The demo at <https://karthikbaikati.github.io/datepicker-nextgen/> is a static Vite build
-(`demo/`) deployed by `.github/workflows/pages.yml` after each release workflow completes (or
-by manual dispatch), after the same lint, typecheck and test gates as CI.
+(`demo/`) deployed by `.github/workflows/pages.yml`. That workflow deploys after each successful
+release run started by a tag push, or when it is itself run by hand. It builds only a commit that
+a version tag of this repository points at. A manual run takes a version tag and nothing else, so
+it cannot be pointed at a branch. It also stops when npm does not have that version. These checks
+catch mistakes. They are not an access control, because anyone who can push to this repository
+can move a tag or change the workflow. A manual run of the release workflow is a rehearsal and
+deploys nothing. Each deploy passes the same lint, typecheck and test gates as CI.
 
 - **HTTPS**: `http://` requests receive a `301` to `https://` (verified with `curl -I`). The CSP
   below also carries `upgrade-insecure-requests`.
@@ -273,7 +290,7 @@ Two things GitHub Pages genuinely cannot provide, stated as limitations rather t
 
 | #   | Item                          | Status                  | Why                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | --- | ----------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 1   | Hide API keys                 | Done                    | The project has exactly one secret, `NPM_TOKEN`; it lives in GitHub Actions secrets, reaches only the `npm publish` step of `release.yml`, and nothing in the repo, bundle or demo contains a key.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| 1   | Hide API keys                 | Done                    | No workflow uses a stored secret. Releases authenticate through npm trusted publishing, which needs no token, and nothing in the repo, bundle or demo contains a key.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | 2   | Purge secrets from Git        | Done                    | Every commit in history has been scanned; no secret has ever been committed, so there is nothing to purge.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | 3   | Expose only the public DB key | Not applicable          | There is no database and no database client; this would apply only if the demo or library talked to a hosted data service, which neither does.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | 4   | Enable row-level security     | Not applicable          | No database, so there are no rows and no policies to attach to them.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -292,4 +309,4 @@ Two things GitHub Pages genuinely cannot provide, stated as limitations rather t
 | 17  | Trim API responses            | Not applicable          | There is no API; the nearest analogue, the npm tarball, is limited by the `files` allowlist to `dist/`, the licence and the docs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | 18  | Add security headers          | Partial-with-limitation | A strict hashed CSP and a referrer policy are injected as `<meta>` tags at build; GitHub Pages cannot send HSTS, `X-Frame-Options` or a header CSP, so `frame-ancestors` protection is not available on the demo.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | 19  | Force HTTPS                   | Done                    | `http://` requests to the demo receive a `301` to `https://`, and the CSP adds `upgrade-insecure-requests` for every sub-resource. Caveat: `github.io` is not HSTS-preloaded and Pages sends no HSTS header, so the very first plain-`http://` navigation is protected only by that redirect; every published link uses `https://`.                                                                                                                                                                                                                                                                                                                                                              |
-| 20  | Scan dependencies             | Done                    | Zero runtime dependencies; committed lockfile; `npm audit` gate in CI (production tree clean, 3 moderate dev-only advisories, all GHSA-82fw-gwwq-j7x9 in the test runner); CodeQL `security-extended` on every push to `main`, PR and weekly; Dependabot for npm and Actions; every action pinned to a commit SHA.                                                                                                                                                                                                                                                                                                                                                                               |
+| 20  | Scan dependencies             | Done                    | Zero runtime dependencies; committed lockfile; `npm audit` gate in CI (the production tree is empty, and a critical advisory in the development tooling fails the build); CodeQL `security-extended` on every push to `main`, PR and weekly; Dependabot for npm and Actions; every action pinned to a commit SHA.                                                                                                                                                                                                                                                                                                                                                                                |

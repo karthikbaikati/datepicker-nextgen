@@ -1,9 +1,19 @@
 # Dependency updates.
 #
 # Everything in package.json is a devDependency (the published package has no
-# runtime dependencies), so the npm group below covers the whole toolchain.
-# Minor and patch bumps are batched into one weekly PR; majors always arrive as
-# their own PR so breaking changes get reviewed on their own.
+# runtime dependencies), so the npm rules below cover the whole toolchain.
+#
+# Packages that only work together move together. ESLint and its plugins,
+# Vitest with its coverage provider and the jest-dom matchers, Vite and its
+# React plugin, and React with its types and React Testing Library each arrive
+# as one pull request, major versions included, so the lockfile in that pull
+# request always satisfies their peer dependencies.
+# Everything else is batched into one weekly pull request for minor and patch
+# releases, and a major release of any other package arrives on its own.
+#
+# A release has to be at least a week old before it is proposed. Most
+# compromised packages are found and removed within days of being published,
+# so the wait keeps them out of the tree. Security updates are not delayed.
 #
 # Action pins are full commit SHAs. Dependabot updates the SHA and the trailing
 # version comment together, so the workflows stay pinned after every bump.
@@ -17,18 +27,79 @@ updates:
       time: '09:00'
       timezone: America/New_York
     open-pull-requests-limit: 10
-    labels:
-      - dependencies
-      - npm
     commit-message:
       prefix: chore
       include: scope
+    cooldown:
+      default-days: 7
+    ignore:
+      # typescript-eslint declares support for TypeScript below 6.1. A newer
+      # compiler breaks `npm ci` on that peer dependency. Remove this rule when
+      # typescript-eslint widens its supported range.
+      - dependency-name: typescript
+        versions: ['>=6.1.0']
+      # The Node.js type definitions follow the oldest Node.js line that CI
+      # runs, which is 22, so the code cannot lean on an API that line lacks.
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
     groups:
+      eslint:
+        patterns:
+          - 'eslint'
+          - '@eslint*'
+          - 'eslint-plugin*'
+          - 'typescript-eslint'
+          - 'globals'
+      vitest:
+        patterns:
+          - 'vitest'
+          - '@vitest*'
+          # Its matchers plug into Vitest. The tests load them from
+          # `@testing-library/jest-dom/vitest`, which adds them to the `expect`
+          # of Vitest, so the two are updated in one pull request.
+          - '@testing-library/jest-dom'
+      vite:
+        patterns:
+          - 'vite'
+          - '@vitejs*'
+      react:
+        patterns:
+          - 'react'
+          - 'react-dom'
+          - '@types/react'
+          - '@types/react-dom'
+          # It names the React majors it works with as peer dependencies.
+          - '@testing-library/react'
       dev-dependencies:
         dependency-type: development
+        # Keep the family packages out of this group. Dependabot gives a
+        # package to the group it calls the most specific match, and it ranks a
+        # group that has no `patterns` above a wildcard pattern. Without this
+        # list the scoped and plugin packages would leave their families and
+        # land here, apart from the package they have to move with.
+        exclude-patterns:
+          - 'eslint'
+          - '@eslint*'
+          - 'eslint-plugin*'
+          - 'typescript-eslint'
+          - 'globals'
+          - 'vitest'
+          - '@vitest*'
+          - '@testing-library/jest-dom'
+          - 'vite'
+          - '@vitejs*'
+          - 'react'
+          - 'react-dom'
+          - '@types/react'
+          - '@types/react-dom'
+          - '@testing-library/react'
         update-types:
           - minor
           - patch
+      security-fixes:
+        applies-to: security-updates
+        patterns:
+          - '*'
 
   - package-ecosystem: github-actions
     directory: /
@@ -38,15 +109,14 @@ updates:
       time: '09:00'
       timezone: America/New_York
     open-pull-requests-limit: 5
-    labels:
-      - dependencies
-      - github-actions
     commit-message:
       prefix: chore(ci)
+    cooldown:
+      default-days: 7
     groups:
+      # One pull request a week for every action update, major versions
+      # included, so a backlog of single-action pull requests cannot fill the
+      # limit and hold back the rest.
       actions:
         patterns:
           - '*'
-        update-types:
-          - minor
-          - patch
