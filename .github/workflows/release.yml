@@ -1,5 +1,9 @@
 name: Release to npm
 
+# Pushing a `v*` tag publishes that version.
+#
+# A manual run is a rehearsal. It runs the same verification and packs the same
+# tarball, then stops. It publishes nothing and creates no GitHub release.
 on:
   push:
     tags: ['v*']
@@ -8,28 +12,107 @@ on:
 permissions:
   contents: read
 
+# Two runs for one tag must never race each other to the registry.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  publish:
+  # Everything that executes third-party code runs here: the linter, the
+  # compiler, the test runner and the bundler. This job holds no publishing
+  # rights. Its only output is the tarball.
+  build:
+    name: Verify and pack
     runs-on: ubuntu-latest
     permissions:
-      # contents: write — create the GitHub release for the tag.
-      # id-token: write — mint the OIDC token behind `npm publish --provenance`.
-      contents: write
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history, so the tag can be compared with `main` below.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # A release is a commit that went through review on `main`, tagged with
+      # the version its own package.json declares. Anything else stops here.
+      - name: Check the tag
+        if: github.event_name == 'push'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(jq -r .version package.json)"
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::Tag $TAG does not match the package.json version $version."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::Tag $TAG points at a commit that is not on main."
+            exit 1
+          fi
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          # No dependency cache in a release build. A cache written by an
+          # earlier run must not be able to shape what gets published.
+          package-manager-cache: false
+
+      # No dependency in this toolchain needs its install script, so none of
+      # them is allowed to run one.
+      - run: npm ci --ignore-scripts
+      - run: npm run verify
+
+      - name: Pack
+        run: |
+          mkdir tarball
+          npm pack --pack-destination tarball
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: tarball/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  # The only job that can publish. It checks out no code and installs no
+  # dependencies. It downloads the tarball built above and hands it to npm.
+  publish:
+    name: Publish to npm
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # npm trusted publishing. npm exchanges this job's OIDC identity for a
+      # short-lived credential that can publish this one package, so the
+      # repository stores no npm token. The same identity signs the provenance
+      # attestation that npm attaches to the version.
       id-token: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
-          cache: npm
+          # Trusted publishing needs npm 11.5.1 or newer. Node 24 ships it.
+          node-version: 24
           registry-url: https://registry.npmjs.org
-      - run: npm ci
-      - run: npm run verify
+          package-manager-cache: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: tarball
+
       - name: Publish
-        run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-      - name: Create GitHub release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        run: npm publish ./tarball/*.tgz --access public
+
+  release:
+    name: Create the GitHub release
+    if: github.event_name == 'push'
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      # Create the release for the tag.
+      contents: write
+    steps:
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           generate_release_notes: true

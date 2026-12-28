@@ -10,6 +10,20 @@ public API; renaming one is a breaking change.
 
 ## [Unreleased]
 
+No change to the published code. These entries cover how the package is built and released.
+
+### Security
+
+- Releases are published through npm trusted publishing. The project no longer stores an npm
+  token.
+- The release workflow publishes only a tag that matches the version in `package.json` and points
+  at a commit on `main`. The job that publishes runs no project code and installs no dependencies.
+- CI and release builds install dependencies with install scripts turned off.
+
+### Changed
+
+- CI runs on Node 22, 24 and 26. Node 20 reached end of life in April 2026.
+
 ## [1.0.1] - 2026-09-08
 
 Hardening release. No API changes; a few inputs that were previously accepted are now bounded or

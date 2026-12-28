@@ -15,7 +15,7 @@ npm ci
 npm run dev
 ```
 
-Node 18+ (CI runs 20, 22 and 24). No other tooling required.
+Node 22 or newer. CI runs 22, 24 and 26. No other tooling required.
 
 | Script                            | What it does                                                        |
 | --------------------------------- | ------------------------------------------------------------------- |
@@ -195,15 +195,34 @@ Security issues: follow [SECURITY.md](./SECURITY.md), not the public tracker.
 
 ## Releasing
 
-Maintainers only.
+Maintainers only. `main` is protected, so a release is two steps: a pull request that sets the
+version, then a tag on the merged commit.
 
-1. Update `CHANGELOG.md` — Keep a Changelog format, newest section first.
-2. Bump the version: `npm version <patch|minor|major>` (this creates the `vX.Y.Z` tag).
-3. `git push --follow-tags`.
-4. The `Release to npm` workflow runs `npm run verify`, publishes with provenance
-   (`npm publish --provenance`), and opens a GitHub release with generated notes.
-5. `Deploy demo to GitHub Pages` then runs automatically, building the demo from the
-   released commit and publishing it.
+1. On a branch, update `CHANGELOG.md` (Keep a Changelog format, newest section first) and set the
+   version with `npm version <patch|minor|major> --no-git-tag-version`. Open a pull request and
+   merge it once CI passes.
+2. Tag the merged commit on `main` and push the tag:
+   `git switch main && git pull && git tag vX.Y.Z && git push origin vX.Y.Z`.
+3. The `Release to npm` workflow checks that the tag matches the version in `package.json` and
+   that the tagged commit is on `main`. It then runs `npm run verify`, packs the tarball,
+   publishes it to npm and opens a GitHub release with generated notes.
+4. `Deploy demo to GitHub Pages` then runs automatically, building the demo from the released
+   commit and publishing it.
+
+Running `Release to npm` by hand from the Actions tab is a rehearsal. It runs the checks and packs
+the tarball, then stops before publishing.
+
+### How a release authenticates
+
+The workflow publishes through npm trusted publishing. npm accepts the publish because it comes
+from `release.yml` in this repository, so the repository stores no npm token. The package settings
+on npmjs.com name the trusted publisher: user `karthikbaikati`, repository `datepicker-nextgen`,
+workflow `release.yml`, with `npm publish` allowed. npm attaches a signed provenance attestation
+to every version published this way.
+
+The job that publishes does not check out the repository and does not install dependencies. It
+receives the packed tarball from the job that ran the checks. No linter, test runner or bundler
+ever runs with permission to publish.
 
 ### Why the demo follows releases, not `main`
 
