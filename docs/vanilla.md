@@ -172,8 +172,9 @@ off();
 | `showTime`          | `boolean`                                     | `true` when `time.enabled`                      |
 | `showLiveRegion`    | `boolean`                                     | `true`                                          |
 
-`Cancel` restores the value the panel had when it opened. That snapshot is taken in `open()`. When
-there is nothing to undo, `Cancel` reports no change and leaves the input as it is. The calendar
+`Cancel` restores the value the panel had when it opened, including its times. That snapshot is
+taken in `open()`. When that value had no time, `Cancel` removes the time chosen since. When there
+is nothing to undo, `Cancel` reports no change and leaves the input as it is. The calendar
 goes back to its days and to the selected date, if there is one. That can call `onMonthChange` and
 `onFocusChange` and emit `monthchange`.
 

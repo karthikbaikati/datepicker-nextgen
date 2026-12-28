@@ -476,12 +476,21 @@ export interface TimeOptions {
    * minute list covers one hour.
    */
   minuteStep?: number;
-  /** Include seconds. Default `false`. */
+  /**
+   * Add a seconds field to the time row. Default `false`. Without it a time chosen in
+   * the row is a whole minute.
+   */
   withSeconds?: boolean;
   /** Default `'locale'` — follows the locale's hour cycle. */
   use12Hours?: boolean | 'locale';
-  /** Default time applied when a date is picked without an explicit time. */
+  /**
+   * The time the start gets when a date is picked by a click, the keyboard, typed text
+   * or a preset and the start has no time yet. It needs `enabled: true`, and it is kept
+   * inside `minTime` and `maxTime`. In `single` and `multiple` mode this is the only
+   * default that is used.
+   */
   defaultStartTime?: PlainTime;
+  /** The same for the end of a range, once the range has an end. */
   defaultEndTime?: PlainTime;
   /** Restrict pickable times. */
   minTime?: PlainTime;

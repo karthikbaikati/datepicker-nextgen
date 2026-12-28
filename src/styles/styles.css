@@ -1792,6 +1792,11 @@
   text-transform: uppercase;
 }
 
+/* A seconds select makes the field wider, so each end of a range gets a row of its own. */
+.dpng-time__field[data-seconds='true'] {
+  flex-basis: 100%;
+}
+
 .dpng-time__select {
   flex: 1 1 auto;
   min-inline-size: 0;

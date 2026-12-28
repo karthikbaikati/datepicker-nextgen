@@ -195,10 +195,10 @@ Temporal) still count.
   merge a `style` or a handler that only `Object.prototype` supplies.
 - **Nested option objects.** A `labels` or `formatters` member counts only when the host object
   carries it (`readMember` in `src/core/intl.ts`). The fields of the `time` option are read the
-  same way: `minTime` and `maxTime` in the engine (`timeBound`), `enabled`, `minuteStep` and
-  `use12Hours` in the vanilla renderer (`timeOption`), and `enabled`, `use12Hours`, `minTime`,
-  `maxTime` and `minuteStep` in the React `DatePicker` and `TimePicker` (`ownField` in
-  `src/react/own-props.ts`). So are the optional fields of a preset: `hint`, `isActive` and
+  same way, in the engine and in the vanilla binding (`timeOption` in `src/core/time.ts`) and in
+  the React `DatePicker` and `TimePicker` (`ownField` in `src/react/own-props.ts`). The `hour`,
+  `minute` and `second` of a default time are read the same way (`defaultTime` in
+  `src/core/time.ts`). So are the optional fields of a preset: `hint`, `isActive` and
   `hideWhenInvalid` when presets are resolved (`field` in `src/core/presets.ts`), `shortcut` in
   the engine (`ownShortcut`), and the `label` and `hint` a chip shows (`metaField` in the vanilla
   renderer, `dayMetaField` in React). `field` in `src/core/presets.ts` also reads the `id`,
@@ -212,7 +212,7 @@ Temporal) still count.
   `disabledDates`, `enabledDates` and `blockedRanges` (`hasRangeKey` and `rangeEdge` in
   `src/core/constraints.ts`), the two ends of an entry in the `blocked-ranges` attribute
   (`toRangeList` in `src/vanilla/element.ts`) and the `times` of the stored selection (`ownTimes`
-  in the engine, `clampSelection`, and the time picker of each binding).
+  in `src/core/time.ts` and `clampSelection`).
 - **Results of host functions.** The core reads a preset result (`carries` and `field` in
   `src/core/presets.ts`), the `selectable`, `reason` and `message` of an `isDateUnavailable`
   answer (`evaluateCustom`), the `holiday` flag of a `dayMeta` result (`buildMonths` in
@@ -248,9 +248,9 @@ Some reads still go through the prototype chain. The known ones are:
   from React answers for its own modifier keys.
 
 `tests/security-constraints.test.ts`, `tests/security-engine.test.ts`,
-`tests/security-intl.test.ts`, `tests/security-presets.test.ts`, `tests/react/security.test.tsx`
-and `tests/vanilla/security.test.ts` each have a block that runs these reads against a changed
-prototype.
+`tests/security-intl.test.ts`, `tests/security-presets.test.ts`, `tests/time.test.ts`,
+`tests/react/security.test.tsx` and `tests/vanilla/security.test.ts` each have tests that run these
+reads against a changed prototype.
 
 ### Elements that shadow `document.body` or `document.activeElement` by name
 

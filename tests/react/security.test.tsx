@@ -1104,6 +1104,7 @@ function disabledHours(): string[] {
 const TIME_FIELDS: [string, unknown][] = [
   ['use12Hours', false],
   ['minuteStep', 15],
+  ['withSeconds', true],
   ['minTime', plainTime(23, 0)],
   ['maxTime', plainTime(0, 30)],
 ];

@@ -18,13 +18,16 @@ import {
   toISODate,
 } from '../core/plain-date';
 import { selectionEquals } from '../core/selection';
+import { ownTimes, timeOption, valueToRestore } from '../core/time';
 import type {
+  ActiveField,
   CalendarSnapshot,
   ChangeMeta,
   DatePickerEngineApi,
   DayEvaluation,
   EngineOptions,
   PlainDate,
+  PlainTime,
   SelectionValue,
   ValueInput,
 } from '../core/types';
@@ -454,7 +457,7 @@ function createInstance(
     const { anchor, value } = engine.getSnapshot();
     const pending = anchor !== null && !isSameDay(anchor, openStart);
     if (reportedChanges !== changesOnOpen || pending || !selectionEquals(valueOnOpen, value)) {
-      engine.setValue(valueOnOpen);
+      engine.setValue(valueToRestore(valueOnOpen, value, options.time));
       return;
     }
     // The panel still opens on the days, the field and the selected date the next time.
@@ -495,12 +498,24 @@ function createInstance(
     }
     if (action === 'time') {
       const field = target.dataset['field'] === 'end' ? 'end' : 'start';
-      const [hour, minute] = target.value.split(':');
-      engine.setTime(
-        field,
-        hour === undefined || minute === undefined ? null : plainTime(Number(hour), Number(minute)),
-      );
+      engine.setTime(field, chosenTime(target, field));
     }
+  }
+
+  /**
+   * The time a time select asks for. The list holds hours and minutes and keeps the
+   * second that is chosen. The seconds field holds only the second, and gives midnight
+   * when no time was chosen before it. The empty option of either one means no time.
+   */
+  function chosenTime(select: HTMLSelectElement, field: ActiveField): PlainTime | null {
+    if (select.value === '') return null;
+    const current = ownTimes(engine.getSnapshot().value)?.[field] ?? null;
+    if (select.dataset['part'] === 'second') {
+      return plainTime(current?.hour ?? 0, current?.minute ?? 0, Number(select.value));
+    }
+    const [hour, minute] = select.value.split(':');
+    const keepsSecond = timeOption(options.time, 'withSeconds') === true;
+    return plainTime(Number(hour), Number(minute), keepsSecond ? (current?.second ?? 0) : 0);
   }
 
   /** Popovers, modals and sheets can be dismissed; an inline calendar cannot. */

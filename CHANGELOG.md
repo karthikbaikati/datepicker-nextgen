@@ -10,6 +10,33 @@ public API; renaming one is a breaking change.
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-28
+
+This release makes three fields of the `time` option work. They were documented and did nothing. A
+picker that already sets `defaultStartTime`, `defaultEndTime` or `withSeconds` changes with this
+update.
+
+### Added
+
+- `TimePicker` in React takes `secondLabel`, the name of the seconds field. The default is
+  `'second'`.
+
+### Fixed
+
+- `time.defaultStartTime` and `time.defaultEndTime` are applied. With `time.enabled` on, a picked
+  start or end that has no time gets its default, and `onChange` reports it. This covers a click,
+  the keyboard, typed text and a preset. A time chosen earlier is kept, and a value the host sets
+  gets no default.
+- `time.withSeconds` adds a seconds field to the time row, in React and in the vanilla binding.
+- `Cancel` puts back the times the panel opened with. Before, a time chosen after the panel opened
+  stayed when the opening value had none.
+- A preset keeps a time that was chosen before it. Before, the value it stored and reported had no
+  time.
+- The vanilla time list follows the locale when `time.use12Hours` is not set, as the option
+  documents. Before, it always showed a 12-hour clock.
+- The vanilla time list shows a chosen time that `minuteStep` leaves out, such as 10:10 with a step
+  of 30. Before, the list looked as if no time was chosen.
+
 ## [1.0.2] - 2026-12-28
 
 Hardening release. No export or option is removed or renamed. Some input that was accepted before is
@@ -372,7 +399,8 @@ under `import`, `.d.cts` under `require` — so CJS consumers on `moduleResoluti
 too. Three tree-shakeable entry points (`.`, `./core`, `./vanilla`), declared `sideEffects`, and npm
 provenance on publish.
 
-[Unreleased]: https://github.com/karthikbaikati/datepicker-nextgen/compare/v1.0.2...HEAD
+[Unreleased]: https://github.com/karthikbaikati/datepicker-nextgen/compare/v1.0.3...HEAD
+[1.0.3]: https://github.com/karthikbaikati/datepicker-nextgen/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/karthikbaikati/datepicker-nextgen/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/karthikbaikati/datepicker-nextgen/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/karthikbaikati/datepicker-nextgen/releases/tag/v1.0.0

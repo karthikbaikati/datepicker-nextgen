@@ -16,9 +16,11 @@
  * per picker instead of one per cell.
  */
 
-import { defaultFormatters } from '../core/intl';
-import { fromObjectPrototype, toISODate } from '../core/plain-date';
+import { defaultFormatters, localeUses12Hour } from '../core/intl';
+import { fromObjectPrototype, toISODate, withoutPrototype } from '../core/plain-date';
+import { isTimeOfDay, ownTimes, timeOption } from '../core/time';
 import type {
+  ActiveField,
   CalendarSnapshot,
   CalendarView,
   DayInfo,
@@ -209,19 +211,6 @@ function ownConfig(config: RenderConfig): RenderConfig {
 }
 
 /**
- * Read one field of the `time` options. `ownConfig` copies only the top level
- * of the config, so a field of `time` the host left out would otherwise be
- * answered by a polluted `Object.prototype`. Such a field reads as unset.
- */
-function timeOption<K extends keyof TimeOptions>(
-  options: TimeOptions | undefined,
-  key: K,
-): TimeOptions[K] | undefined {
-  if (typeof options !== 'object' || options === null) return undefined;
-  return fromObjectPrototype(options, key) ? undefined : options[key];
-}
-
-/**
  * The step of the time list in minutes. A finite number of 1 or more is used,
  * rounded down to whole minutes. Any other value gives 30. The list covers the
  * whole day, so a step of 120 lists every second hour. `minuteOptions` in the
@@ -230,6 +219,33 @@ function timeOption<K extends keyof TimeOptions>(
  */
 function minuteStep(step: number): number {
   return Number.isFinite(step) && step >= 1 ? Math.floor(step) : 30;
+}
+
+/** The `HH:MM` value of an option in the time list. */
+function timeKey(time: PlainTime): string {
+  return `${pad2(time.hour)}:${pad2(time.minute)}`;
+}
+
+/** The word for "second" in the language of the picker. It names the seconds field. */
+function secondsName(locale: string): string {
+  try {
+    const options = withoutPrototype<Intl.DisplayNamesOptions>({ type: 'dateTimeField' });
+    return new Intl.DisplayNames(locale, options).of('second') ?? 'second';
+  } catch {
+    return 'second';
+  }
+}
+
+/** The nodes for the time of one end of the selection. */
+interface TimeField {
+  readonly field: ActiveField;
+  readonly node: HTMLElement;
+  readonly text: Text;
+  readonly select: HTMLSelectElement;
+  /** The option for a time the step leaves out, such as 10:10 in a list of half hours. */
+  extra: HTMLOptionElement | null;
+  /** The seconds field. It is built the first time `withSeconds` asks for it. */
+  seconds: HTMLSelectElement | null;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -540,18 +556,15 @@ export function createRenderer(doc: Document, config: RenderConfig = {}): DatePi
 
   /* time */
   const time = el(doc, 'div', 'dpng-time', card);
-  const startTimeField = el(doc, 'label', 'dpng-time__field', time);
-  const startTimeText = doc.createTextNode('');
-  startTimeField.appendChild(startTimeText);
-  const startTimeSelect = el(doc, 'select', 'dpng-time__select', startTimeField);
-  startTimeSelect.dataset['action'] = 'time';
-  startTimeSelect.dataset['field'] = 'start';
-  const endTimeField = el(doc, 'label', 'dpng-time__field', time);
-  const endTimeText = doc.createTextNode('');
-  endTimeField.appendChild(endTimeText);
-  const endTimeSelect = el(doc, 'select', 'dpng-time__select', endTimeField);
-  endTimeSelect.dataset['action'] = 'time';
-  endTimeSelect.dataset['field'] = 'end';
+  const timeFields = (['start', 'end'] as const).map((field): TimeField => {
+    const node = el(doc, 'label', 'dpng-time__field', time);
+    const text = doc.createTextNode('');
+    node.appendChild(text);
+    const select = el(doc, 'select', 'dpng-time__select', node);
+    select.dataset['action'] = 'time';
+    select.dataset['field'] = field;
+    return { field, node, text, select, extra: null, seconds: null };
+  });
 
   /* presets */
   const presets = el(doc, 'div', 'dpng-presets', card);
@@ -582,6 +595,8 @@ export function createRenderer(doc: Document, config: RenderConfig = {}): DatePi
   let monthOptionsSignature = '';
   let yearOptionsSignature = '';
   let timeOptionsSignature = '';
+  let secondsNamedFor: string | null = null;
+  let secondsLabel = '';
   let destroyed = false;
 
   /* Both built lazily: a picker that never leaves the month grid pays nothing
@@ -1280,6 +1295,80 @@ export function createRenderer(doc: Document, config: RenderConfig = {}): DatePi
 
   /* ---------------------------------- time ---------------------------------- */
 
+  function timeListOption(value: PlainTime, label: string): HTMLOptionElement {
+    const node = el(doc, 'option');
+    node.value = timeKey(value);
+    node.textContent = label;
+    return node;
+  }
+
+  /**
+   * Selects the option for `value`. A time the step leaves out, such as a default of
+   * 10:10 in a list of half hours, gets an option of its own for as long as it is the
+   * chosen time. Without it the list would look as if no time was chosen.
+   */
+  function showTimeInList(
+    entry: TimeField,
+    value: PlainTime | null,
+    label: (value: PlainTime) => string,
+  ): void {
+    const { select } = entry;
+    const key = value ? timeKey(value) : '';
+    if (entry.extra && entry.extra.value !== key) {
+      entry.extra.remove();
+      entry.extra = null;
+    }
+    if (select.value === key) return;
+    select.value = key;
+    if (!value || select.value === key || !isTimeOfDay(value)) return;
+    entry.extra = timeListOption(value, label(value));
+    // `HH:MM` texts sort like the times they stand for. The first option is empty.
+    const later = Array.from(select.options).find((option) => option.value > key);
+    select.insertBefore(entry.extra, later ?? null);
+    select.value = key;
+  }
+
+  /** Shows, updates or hides the seconds field of one end. */
+  function renderSeconds(
+    entry: TimeField,
+    value: PlainTime | null,
+    snapshot: CalendarSnapshot,
+    visible: boolean,
+  ): void {
+    setFlag(entry.node, 'data-seconds', visible);
+    // With two fields inside it, the label would name the time list after both of them.
+    // Each field then carries a name of its own.
+    setAttr(entry.select, 'aria-label', visible ? entry.text.data : null);
+    if (!visible) {
+      if (entry.seconds) show(entry.seconds, false);
+      return;
+    }
+    if (!entry.seconds) {
+      const select = el(doc, 'select', 'dpng-time__select', entry.node);
+      select.dataset['action'] = 'time';
+      select.dataset['field'] = entry.field;
+      select.dataset['part'] = 'second';
+      const empty = el(doc, 'option', undefined, select);
+      empty.value = '';
+      empty.textContent = '--';
+      for (let second = 0; second < 60; second += 1) {
+        const node = el(doc, 'option', undefined, select);
+        node.value = pad2(second);
+        node.textContent = node.value;
+      }
+      entry.seconds = select;
+    }
+    const select = entry.seconds;
+    show(select, true);
+    if (secondsNamedFor !== snapshot.locale) {
+      secondsNamedFor = snapshot.locale;
+      secondsLabel = secondsName(snapshot.locale);
+    }
+    setAttr(select, 'aria-label', `${entry.text.data} ${secondsLabel}`);
+    const key = value ? pad2(value.second) : '';
+    if (select.value !== key) select.value = key;
+  }
+
   function renderTime(snapshot: CalendarSnapshot, cfg: RenderConfig): void {
     const options = cfg.time;
     const visible = flag(cfg.showTime, !!timeOption(options, 'enabled'));
@@ -1288,38 +1377,37 @@ export function createRenderer(doc: Document, config: RenderConfig = {}): DatePi
 
     const formatters = cfg.formatters ?? defaultFormatters;
     const step = minuteStep(timeOption(options, 'minuteStep') ?? 30);
-    const hourCycle = timeOption(options, 'use12Hours');
-    const use12 = hourCycle === undefined || hourCycle === 'locale' ? undefined : hourCycle;
-    const signature = `${step} ${String(use12)} ${snapshot.locale}`;
+    const hourCycle = timeOption(options, 'use12Hours') ?? 'locale';
+    const label = (value: PlainTime): string => {
+      const use12 = hourCycle === 'locale' ? localeUses12Hour(snapshot.locale) : hourCycle;
+      return formatters.time(value, snapshot.locale, use12);
+    };
+    const signature = `${step} ${String(hourCycle)} ${snapshot.locale}`;
     if (signature !== timeOptionsSignature) {
       timeOptionsSignature = signature;
-      for (const select of [startTimeSelect, endTimeSelect]) {
-        select.textContent = '';
-        const empty = el(doc, 'option', undefined, select);
+      for (const entry of timeFields) {
+        entry.select.textContent = '';
+        entry.extra = null;
+        const empty = el(doc, 'option', undefined, entry.select);
         empty.value = '';
         empty.textContent = '--:--';
         for (let minutes = 0; minutes < 24 * 60; minutes += step) {
-          const value: PlainTime = {
-            hour: Math.floor(minutes / 60),
-            minute: minutes % 60,
-            second: 0,
-          };
-          const node = el(doc, 'option', undefined, select);
-          node.value = `${pad2(value.hour)}:${pad2(value.minute)}`;
-          node.textContent = formatters.time(value, snapshot.locale, use12 ?? true);
+          const value = { hour: Math.floor(minutes / 60), minute: minutes % 60, second: 0 };
+          entry.select.appendChild(timeListOption(value, label(value)));
         }
       }
     }
 
-    // A value with no times must not show the `times` of a polluted `Object.prototype`.
-    const times = fromObjectPrototype(snapshot.value, 'times') ? undefined : snapshot.value.times;
-    setText(startTimeText, snapshot.labels.startLabel);
-    setText(endTimeText, snapshot.labels.endLabel);
-    show(endTimeField, snapshot.endLabel !== '');
-    const startValue = times?.start ? `${pad2(times.start.hour)}:${pad2(times.start.minute)}` : '';
-    const endValue = times?.end ? `${pad2(times.end.hour)}:${pad2(times.end.minute)}` : '';
-    if (startTimeSelect.value !== startValue) startTimeSelect.value = startValue;
-    if (endTimeSelect.value !== endValue) endTimeSelect.value = endValue;
+    const times = ownTimes(snapshot.value);
+    const withSeconds = timeOption(options, 'withSeconds') === true;
+    for (const entry of timeFields) {
+      const isStart = entry.field === 'start';
+      const value = times?.[entry.field] ?? null;
+      setText(entry.text, isStart ? snapshot.labels.startLabel : snapshot.labels.endLabel);
+      show(entry.node, isStart || snapshot.endLabel !== '');
+      showTimeInList(entry, value, label);
+      renderSeconds(entry, value, snapshot, withSeconds);
+    }
   }
 
   /* --------------------------------- footer --------------------------------- */

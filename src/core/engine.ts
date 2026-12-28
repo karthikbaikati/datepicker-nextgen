@@ -48,7 +48,6 @@ import {
   addDays,
   addMonths,
   clampDate,
-  clampTime,
   diffInDays,
   fromObjectPrototype,
   isAfter,
@@ -79,6 +78,7 @@ import {
   withTimes,
   type SelectionResult,
 } from './selection';
+import { boundTime, defaultTime, ownTimes, timeOption } from './time';
 import type {
   ActiveField,
   CalendarSnapshot,
@@ -332,14 +332,6 @@ function sealTime(time: PlainTime | null): PlainTime | null {
 }
 
 /**
- * The `times` a selection carries itself. Most selections carry none, and a plain
- * read would then be answered by whatever a polluted `Object.prototype` holds.
- */
-function ownTimes(value: SelectionValue): SelectionValue['times'] {
-  return fromObjectPrototype(value, 'times') ? undefined : value.times;
-}
-
-/**
  * Freeze a selection all the way down, in place. The engine hands its stored
  * value out by reference (snapshot, `onChange`, preset and constraint contexts,
  * `getValue`), so a host that sorts `dates` or edits a date would otherwise
@@ -366,12 +358,6 @@ function sealValue(value: SelectionValue): SelectionValue {
     Object.freeze(times);
   }
   return Object.freeze(value);
-}
-
-/** A time bound the host set. One that only `Object.prototype` supplies is not a bound. */
-function timeBound(bounds: EngineOptions['time'], key: 'minTime' | 'maxTime'): PlainTime | null {
-  if (typeof bounds !== 'object' || bounds === null) return null;
-  return fromObjectPrototype(bounds, key) ? null : (bounds[key] ?? null);
 }
 
 /** {@link readDate} for a whole selection. Returns the input by reference when nothing moved. */
@@ -763,7 +749,7 @@ export class DatePickerEngine implements DatePickerEngineApi {
     if (!clamped) return;
 
     const applied = preset;
-    const next = sealValue(clamped);
+    const next = sealValue(this.withPickedTimes(clamped));
     this.applyValue(next, { reason: 'preset', preset: applied, jumpToStart: true }, () => {
       this.invoke('onPresetApply', this.options.onPresetApply, applied, next);
     });
@@ -857,10 +843,7 @@ export class DatePickerEngine implements DatePickerEngineApi {
   setTime(field: ActiveField, time: PlainTime | null): void {
     if (this.destroyed) return;
     const s = this.settings;
-    const bounds = this.options.time;
-    const bounded = time
-      ? clampTime(time, timeBound(bounds, 'minTime'), timeBound(bounds, 'maxTime'))
-      : null;
+    const bounded = time ? boundTime(time, this.options.time) : null;
     const current = ownTimes(this.state.value) ?? this.state.times ?? { start: null, end: null };
     const times =
       field === 'end'
@@ -1249,7 +1232,8 @@ export class DatePickerEngine implements DatePickerEngineApi {
       }
     }
 
-    const value = sealValue(result.value);
+    // A click on the date that is already selected changes nothing, so it adds no time.
+    const value = sealValue(result.changed ? this.withPickedTimes(result.value) : result.value);
 
     // Selection always happens in the day grid, so a pick lands the user back on it.
     this.state.view = 'day';
@@ -1308,6 +1292,30 @@ export class DatePickerEngine implements DatePickerEngineApi {
       preset: ownOption(meta, 'preset'),
       duration: selectionDuration(next, s.mode, s.rangeSemantics),
     });
+  }
+
+  /**
+   * The times a picked value leaves with: its own, or the ones chosen before. When the
+   * time selection is on, an end that has a date and still has no time then gets the
+   * default for that end.
+   */
+  private withPickedTimes(value: SelectionValue): SelectionValue {
+    const own = ownTimes(value);
+    const times = own ?? this.state.times;
+    let start = times?.start ?? null;
+    let end = times?.end ?? null;
+
+    const options = this.options.time;
+    if (timeOption(options, 'enabled') === true) {
+      const rangeLike = isRangeMode(this.settings.mode);
+      const hasStart = rangeLike ? value.range.start !== null : value.dates.length > 0;
+      const hasEnd = rangeLike && value.range.end !== null;
+      if (start === null && hasStart) start = defaultTime(options, 'defaultStartTime');
+      if (end === null && hasEnd) end = defaultTime(options, 'defaultEndTime');
+    }
+
+    const unchanged = start === (own?.start ?? null) && end === (own?.end ?? null);
+    return unchanged ? value : withTimes(value, { start, end });
   }
 
   private normalizeIncoming(input: ValueInput): SelectionValue {

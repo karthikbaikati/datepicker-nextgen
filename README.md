@@ -665,10 +665,10 @@ Measured by installing the packed tarball and bundling it with esbuild — `--bu
 
 | You import                                           | gzip    |
 | ---------------------------------------------------- | ------- |
-| `createDatePicker` from `datepicker-nextgen/core`    | 22.9 kB |
-| everything from `datepicker-nextgen/core`            | 25.3 kB |
-| `createDatePicker` from `datepicker-nextgen/vanilla` | 32.4 kB |
-| `DatePicker` from `datepicker-nextgen`               | 33.9 kB |
+| `createDatePicker` from `datepicker-nextgen/core`    | 23.2 kB |
+| everything from `datepicker-nextgen/core`            | 25.5 kB |
+| `createDatePicker` from `datepicker-nextgen/vanilla` | 33.2 kB |
+| `DatePicker` from `datepicker-nextgen`               | 34.3 kB |
 | `styles.css`                                         | 19.3 kB |
 
 Two honest caveats about those numbers:
@@ -707,9 +707,9 @@ _are_ wrapped in `@supports (container-type: inline-size)` with a media-query fa
 On the `Intl` side only **`Intl.DateTimeFormat` is load-bearing** — every month, weekday and date
 string goes through it. `Intl.PluralRules` and `Intl.NumberFormat` are used for the duration string
 (`21 nights`) inside a `try`/`catch` that falls back to an English plural and a plain number, and
-the optional extras (`Intl.ListFormat`, `Intl.RelativeTimeFormat`, `Intl.Locale#getWeekInfo` /
-`#getTextInfo`) are feature-detected the same way — localized `"next friday"` parsing degrades to
-the English keywords, nothing throws.
+the optional extras (`Intl.ListFormat`, `Intl.RelativeTimeFormat`, `Intl.DisplayNames`,
+`Intl.Locale#getWeekInfo` / `#getTextInfo`) are feature-detected the same way — localized
+`"next friday"` parsing degrades to the English keywords, nothing throws.
 
 ## Documentation
 

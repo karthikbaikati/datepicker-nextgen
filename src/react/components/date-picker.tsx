@@ -29,6 +29,7 @@ import {
 } from 'react';
 import type { CSSProperties, ForwardedRef, HTMLAttributes, ReactElement, ReactNode } from 'react';
 
+import { valueToRestore } from '../../core/time';
 import type {
   ChangeMeta,
   DayInfo,
@@ -269,11 +270,15 @@ export const DatePicker = forwardRef<HTMLDivElement, DatePickerProps>(function D
     if (isOpen) valueAtOpenRef.current = latestValueRef.current;
   }, [isOpen]);
 
+  const timeOptions = own.time;
   const handleCancel = useCallback(() => {
     const restore = valueAtOpenRef.current;
-    if (restore) picker.actions.setValue(restore, 'controlled');
+    if (restore) {
+      const value = valueToRestore(restore, latestValueRef.current, timeOptions);
+      picker.actions.setValue(value, 'controlled');
+    }
     setOpen(false);
-  }, [picker.actions, setOpen]);
+  }, [picker.actions, setOpen, timeOptions]);
 
   const handleApply = useCallback(() => setOpen(false), [setOpen]);
 

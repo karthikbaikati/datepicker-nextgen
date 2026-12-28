@@ -86,21 +86,34 @@ longer than 64 characters is ignored, and the runtime zone is used.
 
 `TimeOptions`:
 
-| Field              | Type                  | Default    | Description                                         |
-| ------------------ | --------------------- | ---------- | --------------------------------------------------- |
-| `enabled`          | `boolean`             | `false`    | Turns the time selection on.                        |
-| `minuteStep`       | `number`              | `30`       | Step of the time list, in minutes. See below.       |
-| `withSeconds`      | `boolean`             | `false`    | Include a seconds field.                            |
-| `use12Hours`       | `boolean \| 'locale'` | `'locale'` | Hour cycle.                                         |
-| `defaultStartTime` | `PlainTime`           | —          | Applied when a start date is picked without a time. |
-| `defaultEndTime`   | `PlainTime`           | —          | Same for the end.                                   |
-| `minTime`          | `PlainTime`           | —          | Times are clamped into `[minTime, maxTime]`.        |
-| `maxTime`          | `PlainTime`           | —          |                                                     |
+| Field              | Type                  | Default    | Description                                               |
+| ------------------ | --------------------- | ---------- | --------------------------------------------------------- |
+| `enabled`          | `boolean`             | `false`    | Turns the time selection on.                              |
+| `minuteStep`       | `number`              | `30`       | Step of the time list, in minutes. See below.             |
+| `withSeconds`      | `boolean`             | `false`    | Adds a seconds field to the time row. See below.          |
+| `use12Hours`       | `boolean \| 'locale'` | `'locale'` | Hour cycle. `'locale'` follows the locale of the picker.  |
+| `defaultStartTime` | `PlainTime`           | —          | The time a picked start gets when it has none. See below. |
+| `defaultEndTime`   | `PlainTime`           | —          | The same for a picked end.                                |
+| `minTime`          | `PlainTime`           | —          | Times are clamped into `[minTime, maxTime]`.              |
+| `maxTime`          | `PlainTime`           | —          |                                                           |
 
 A `minuteStep` with a fraction is rounded down. A value that is not a finite number of 1 or more
 falls back to `30`. The React `TimePicker` lists the minutes of one hour, so it also falls back to
 `30` for a step above 60. The vanilla time list covers the whole day and takes a longer step, so
-`120` lists a time every two hours.
+`120` lists a time every two hours. A chosen time that the step leaves out, such as 10:10 with a
+step of 30, is listed as well for as long as it is the chosen time.
+
+`defaultStartTime` and `defaultEndTime` need `enabled: true`. They apply when a date is picked with
+the pointer, the keyboard, typed text or a preset, and only to an end that has a date and no time.
+A time chosen earlier is kept. `single` and `multiple` mode use only `defaultStartTime`. The other
+modes use both. A default outside `minTime` and `maxTime` is moved to the nearest bound, and one
+that is not a time of day is ignored. A value that comes from `value`, `defaultValue` or `setValue`
+gets no default.
+
+With `withSeconds` the time row lists the seconds from 00 to 59. Without it a time chosen in the row
+is a whole minute. In React the name of the field comes from the `secondLabel` prop of `TimePicker`,
+which is `'second'` by default. The vanilla binding takes the word from `Intl.DisplayNames` in the
+locale of the picker.
 
 ### Calendar layout
 
@@ -246,7 +259,8 @@ provides the picker context to its children. The other components are presentati
 | `children`           | `ReactNode`                                    |                                                           | Rendered inside the card, after everything else.                                             |
 
 The time row shows when `time.enabled` is `true`. `Cancel` restores the value the panel opened
-with. `Apply` stays disabled until the selection is complete. In `range` mode it also stays disabled
+with, including its times. When that value had no time, `Cancel` removes the time chosen since.
+`Apply` stays disabled until the selection is complete. In `range` mode it also stays disabled
 while `snapshot.validation.valid` is `false`, and the footer then shows
 `snapshot.validation.message` in place of the summary. `footerContent` wins over both texts. In
 `single`, `multiple`, `week`, `month`, `quarter` and `year` mode `Apply` waits only for a complete
@@ -990,6 +1004,7 @@ either strategy — or with Tailwind's `data-[selected=true]:` variants.
 | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Day          | `data-date` (ISO key), `data-today`, `data-selected`, `data-range-start`, `data-range-end`, `data-in-range`, `data-preview`, `data-preview-start`, `data-preview-end`, `data-disabled`, `data-blocked`, `data-outside`, `data-weekend`, `data-holiday`, `data-hovered`, `data-focused` |
 | Field        | `data-field` (`start`/`end`), `data-active`, `data-filled`, `data-invalid`                                                                                                                                                                                                             |
+| Time field   | `data-field` (`start`/`end`) on the React field and on the vanilla selects, `data-seconds`, `data-part` (`second`) on a seconds select                                                                                                                                                 |
 | Preset       | `data-preset` (id), `data-active`, `data-disabled`                                                                                                                                                                                                                                     |
 | Nav button   | `data-direction` (`previous`/`next`)                                                                                                                                                                                                                                                   |
 | Grid         | `data-month` (month key)                                                                                                                                                                                                                                                               |
