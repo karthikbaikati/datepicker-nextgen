@@ -8,11 +8,19 @@
  * With no arguments it typechecks the whole project.
  */
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const files = process.argv.slice(2);
 const root = resolve(import.meta.dirname, '..');
+// The compiler that the lockfile pins, run directly. `npx tsc` would offer to
+// download an unrelated package named `tsc` when TypeScript is not installed.
+const tsc = resolve(root, 'node_modules/typescript/bin/tsc');
+
+if (!existsSync(tsc)) {
+  console.error('TypeScript is not installed. Run `npm ci` first.');
+  process.exit(1);
+}
 
 if (files.length === 0) {
   run(['--noEmit', '-p', 'tsconfig.json']);
@@ -38,7 +46,7 @@ try {
 
 function run(args) {
   try {
-    execFileSync('npx', ['tsc', ...args], { cwd: root, stdio: 'inherit' });
+    execFileSync(process.execPath, [tsc, ...args], { cwd: root, stdio: 'inherit' });
     console.log('\n✔ typecheck clean');
   } catch {
     console.error('\n✖ typecheck failed');

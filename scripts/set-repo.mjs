@@ -7,7 +7,7 @@
  * Useful when forking, or if your GitHub handle differs from the default one
  * baked into package.json, the README badges and the docs links.
  */
-import { readFileSync, writeFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { join, resolve, extname } from 'node:path';
 
 const [owner, repo = 'datepicker-nextgen'] = process.argv.slice(2);
@@ -27,14 +27,17 @@ walk(root);
 console.log(`Rewrote ${changed} file(s) → ${owner}/${repo}`);
 
 function walk(dir) {
-  for (const entry of readdirSync(dir)) {
-    if (SKIP_DIRS.has(entry)) continue;
-    const full = join(dir, entry);
-    if (statSync(full).isDirectory()) {
+  // Each directory entry carries its own type, so no path is checked first and
+  // opened afterwards. Links are skipped, which keeps every write inside the
+  // repository.
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (SKIP_DIRS.has(entry.name)) continue;
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
       walk(full);
       continue;
     }
-    if (!EXTENSIONS.has(extname(entry))) continue;
+    if (!entry.isFile() || !EXTENSIONS.has(extname(entry.name))) continue;
     const before = readFileSync(full, 'utf8');
     const after = before
       .replaceAll(`${CURRENT_OWNER}/${CURRENT_REPO}`, `${owner}/${repo}`)
