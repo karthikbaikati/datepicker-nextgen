@@ -29,6 +29,7 @@ import {
 } from 'react';
 import type { CSSProperties, ForwardedRef, HTMLAttributes, ReactElement, ReactNode } from 'react';
 
+import { valueToRestore } from '../../core/time';
 import type {
   ChangeMeta,
   DayInfo,
@@ -259,21 +260,25 @@ export const DatePicker = forwardRef<HTMLDivElement, DatePickerProps>(function D
 
   /* ------------------------ apply / cancel bookkeeping --------------------- */
 
-  const latestValueRef = useRef<SelectionValue>(snapshot.value);
-  latestValueRef.current = snapshot.value;
+  const { actions, engine } = picker;
   const valueAtOpenRef = useRef<SelectionValue | null>(null);
 
   useEffect(() => {
     // Captured after the opening render but before any interaction, so this is
-    // the value Cancel has to restore.
-    if (isOpen) valueAtOpenRef.current = latestValueRef.current;
-  }, [isOpen]);
+    // the value Cancel has to restore. It is read from the engine, because a host
+    // can open the panel and pass a new value in one update.
+    if (isOpen) valueAtOpenRef.current = engine.getSnapshot().value;
+  }, [isOpen, engine]);
 
+  const timeOptions = own.time;
   const handleCancel = useCallback(() => {
     const restore = valueAtOpenRef.current;
-    if (restore) picker.actions.setValue(restore, 'controlled');
+    if (restore) {
+      const { value } = engine.getSnapshot();
+      actions.setValue(valueToRestore(restore, value, timeOptions), 'controlled');
+    }
     setOpen(false);
-  }, [picker.actions, setOpen]);
+  }, [actions, engine, setOpen, timeOptions]);
 
   const handleApply = useCallback(() => setOpen(false), [setOpen]);
 
@@ -289,7 +294,7 @@ export const DatePicker = forwardRef<HTMLDivElement, DatePickerProps>(function D
   // `own` is a copy of the props only. `time` is still the host's object, so
   // `enabled` is read from that object itself. A polluted `Object.prototype`
   // must not turn the time row on for a host that left the field out.
-  const withTime = ownField(own.time, 'enabled') === true;
+  const withTime = ownField(timeOptions, 'enabled') === true;
 
   // State, not a ref: the popover has to re-render once the anchor node
   // exists, otherwise the first open measures against `null`. The same node is
@@ -338,7 +343,7 @@ export const DatePicker = forwardRef<HTMLDivElement, DatePickerProps>(function D
         renderMonthCaption={renderMonthCaption}
       />
 
-      {withTime ? <TimePicker time={own.time} /> : null}
+      {withTime ? <TimePicker time={timeOptions} /> : null}
 
       {withPresets ? <PresetList showClear={showClear} renderPreset={renderPreset} /> : null}
 

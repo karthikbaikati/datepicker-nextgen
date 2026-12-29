@@ -513,6 +513,7 @@ const [mode, setMode] = useState('quarter');
     minuteStep: 15,
     minTime: { hour: 9, minute: 0, second: 0 },
     maxTime: { hour: 17, minute: 45, second: 0 },
+    defaultStartTime: { hour: 10, minute: 0, second: 0 },
   }}
 />
 `,

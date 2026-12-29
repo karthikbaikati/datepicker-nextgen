@@ -1,5 +1,5 @@
 /**
- * Hour / minute (/ meridiem) selects for one or both ends of the selection.
+ * Hour / minute (/ second) (/ meridiem) selects for one or both ends of the selection.
  *
  * Times live beside the dates in `SelectionValue.times` and never touch the
  * calendar math — a `PlainTime` is wall-clock only, exactly like a `PlainDate`
@@ -11,13 +11,8 @@ import { forwardRef, useMemo } from 'react';
 import type { ChangeEvent, HTMLAttributes, ReactNode } from 'react';
 
 import { localeUses12Hour } from '../../core/intl';
-import {
-  fromObjectPrototype,
-  plainDate,
-  plainTime,
-  timeToMinutes,
-  toDate,
-} from '../../core/plain-date';
+import { plainDate, plainTime, timeToMinutes, toDate } from '../../core/plain-date';
+import { boundTime, completeTime, ownTimes } from '../../core/time';
 import type { ActiveField, PlainTime, TimeOptions } from '../../core/types';
 import { useDatePickerContext } from '../context';
 import { ownField, ownProps } from '../own-props';
@@ -37,6 +32,8 @@ export interface TimePickerProps extends Omit<HTMLAttributes<HTMLDivElement>, 'c
   hourLabel?: string;
   /** Accessible-name suffix for the minute select. */
   minuteLabel?: string;
+  /** Accessible-name suffix for the seconds select, which `time.withSeconds` adds. */
+  secondLabel?: string;
   /** Accessible-name suffix for the AM/PM select. */
   meridiemLabel?: string;
 }
@@ -130,6 +127,7 @@ export const TimePicker = forwardRef<HTMLDivElement, TimePickerProps>(function T
     renderLabel,
     hourLabel = 'hour',
     minuteLabel = 'minute',
+    secondLabel = 'second',
     meridiemLabel = 'AM/PM',
     className,
     ...rest
@@ -144,21 +142,22 @@ export const TimePicker = forwardRef<HTMLDivElement, TimePickerProps>(function T
   const minTime = ownField(time, 'minTime');
   const maxTime = ownField(time, 'maxTime');
   const minuteStep = ownField(time, 'minuteStep') ?? 30;
+  const withSeconds = ownField(time, 'withSeconds') === true;
 
   const use12Hours =
     hourCycle === undefined || hourCycle === 'locale'
       ? localeUses12Hour(snapshot.locale)
       : hourCycle;
 
-  const minMinute = minTime ? timeToMinutes(minTime) : 0;
-  const maxMinute = maxTime ? timeToMinutes(maxTime) : DAY_END_MINUTE;
+  const minMinute = minTime ? timeToMinutes(completeTime(minTime)) : 0;
+  const maxMinute = maxTime ? timeToMinutes(completeTime(maxTime)) : DAY_END_MINUTE;
 
   const meridiem = useMemo(() => meridiemWords(snapshot.locale), [snapshot.locale]);
 
   const isRange = RANGE_MODES.has(snapshot.mode);
   const shown = fields ?? (isRange ? BOTH : START_ONLY);
   // A value with no times must not show the `times` of a polluted `Object.prototype`.
-  const times = fromObjectPrototype(snapshot.value, 'times') ? undefined : snapshot.value.times;
+  const times = ownTimes(snapshot.value);
 
   const hourValues = useMemo(() => {
     const out: number[] = [];
@@ -177,6 +176,7 @@ export const TimePicker = forwardRef<HTMLDivElement, TimePickerProps>(function T
         const current: PlainTime | null = (field === 'start' ? times?.start : times?.end) ?? null;
         const hour = current ? current.hour : null;
         const minute = current ? current.minute : null;
+        const second = current ? current.second : null;
 
         const caption = renderLabel
           ? renderLabel(field)
@@ -187,12 +187,19 @@ export const TimePicker = forwardRef<HTMLDivElement, TimePickerProps>(function T
             : labels.singleLabel;
         const captionText = typeof caption === 'string' ? caption : field;
 
-        const commit = (nextHour: number | null, nextMinute: number | null): void => {
+        // Without a seconds select nobody could see or change a second, so a time
+        // chosen here is a whole minute.
+        const commit = (
+          nextHour: number | null,
+          nextMinute: number | null,
+          nextSecond: number | null = second,
+        ): void => {
           if (nextHour === null) {
             actions.setTime(field, null);
             return;
           }
-          actions.setTime(field, plainTime(nextHour, nextMinute ?? 0, 0));
+          const kept = withSeconds ? (nextSecond ?? 0) : 0;
+          actions.setTime(field, plainTime(nextHour, nextMinute ?? 0, kept));
         };
 
         const isPm = hour !== null && hour >= 12;
@@ -211,6 +218,11 @@ export const TimePicker = forwardRef<HTMLDivElement, TimePickerProps>(function T
           else commit(hour ?? toHour24(12), Number(event.target.value));
         };
 
+        const onSecond = (event: ChangeEvent<HTMLSelectElement>): void => {
+          if (event.target.value === UNSET) commit(null, null);
+          else commit(hour ?? toHour24(12), minute, Number(event.target.value));
+        };
+
         const onMeridiem = (event: ChangeEvent<HTMLSelectElement>): void => {
           const pm = event.target.value === 'pm';
           // No hour picked yet: 9 is a neutral working-hours default that keeps
@@ -220,7 +232,12 @@ export const TimePicker = forwardRef<HTMLDivElement, TimePickerProps>(function T
         };
 
         return (
-          <div key={field} className="dpng-time__field" data-field={field}>
+          <div
+            key={field}
+            className="dpng-time__field"
+            data-field={field}
+            data-seconds={withSeconds ? 'true' : undefined}
+          >
             <span>{caption}</span>
             <select
               className="dpng-time__select"
@@ -261,6 +278,31 @@ export const TimePicker = forwardRef<HTMLDivElement, TimePickerProps>(function T
                 );
               })}
             </select>
+            {withSeconds ? (
+              <select
+                className="dpng-time__select"
+                aria-label={`${captionText} ${secondLabel}`}
+                data-part="second"
+                value={second === null ? UNSET : String(second)}
+                onChange={onSecond}
+              >
+                <option value={UNSET}>{labels.emptyValue}</option>
+                {/* A list with a step of 1 holds every second of the minute. */}
+                {minuteOptions(1, second).map((value) => {
+                  // The engine moves a time outside the bounds, so such a second is not offered.
+                  const wanted = plainTime(hour ?? 0, minute ?? 0, value);
+                  return (
+                    <option
+                      key={value}
+                      value={value}
+                      disabled={hour !== null && boundTime(wanted, time) !== wanted}
+                    >
+                      {pad2(value)}
+                    </option>
+                  );
+                })}
+              </select>
+            ) : null}
             {use12Hours ? (
               <select
                 className="dpng-time__select"

@@ -400,7 +400,7 @@ describe('a page whose Object.prototype is already polluted', () => {
   });
 
   it('does not read the fields of the time option from the prototype', () => {
-    const pollution = { minuteStep: 60, use12Hours: false };
+    const pollution = { minuteStep: 60, use12Hours: false, withSeconds: true };
 
     const { host } = withPollution(pollution, () => mountInline({ time: { enabled: true } }));
 
@@ -408,6 +408,19 @@ describe('a page whose Object.prototype is already polluted', () => {
     const options = timeSelect(host, 'start').options;
     expect(options).toHaveLength(49);
     expect(options[1]?.textContent).toMatch(/AM$/);
+    expect(host.querySelector('[data-part="second"]')).toBeNull();
+  });
+
+  it('names the seconds field without the prototype', () => {
+    const options: VanillaOptions = { locale: 'de-DE', time: { enabled: true, withSeconds: true } };
+    const name = (host: HTMLElement): string | null | undefined =>
+      host.querySelector('[data-part="second"]')?.getAttribute('aria-label');
+
+    const clean = name(mountInline(options).host);
+    const polluted = withPollution({ style: 'narrow' }, () => name(mountInline(options).host));
+
+    expect(clean).toMatch(/Sekunde$/);
+    expect(polluted).toBe(clean);
   });
 
   it('does not hand back inherited values from the element property getters', () => {

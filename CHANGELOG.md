@@ -10,6 +10,49 @@ public API; renaming one is a breaking change.
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-28
+
+This release makes three fields of the `time` option work. They were documented and did nothing. A
+picker that already sets `defaultStartTime`, `defaultEndTime` or `withSeconds` changes with this
+update.
+
+### Added
+
+- `TimePicker` in React takes `secondLabel`, the name of the seconds field. The default is
+  `'second'`.
+
+### Fixed
+
+- `time.defaultStartTime` and `time.defaultEndTime` are applied. With `time.enabled` on, a picked
+  start or end that has no time gets its default, and `onChange` reports it. This covers a click,
+  the keyboard, typed text and a preset. A time chosen earlier is kept, and a value the host sets
+  gets no default.
+- `time.withSeconds` adds a seconds field to the time row, in React and in the vanilla binding.
+- `Cancel` puts back the times the panel opened with. Before, a time chosen after the panel opened
+  stayed when the opening value had none. In React `Cancel` also puts back the right value when the
+  host opens the panel and passes a new `value` in the same update.
+- A preset keeps a time that was chosen before it, for each end it brings no time for. Before, the
+  value it stored and reported had no time.
+- A controlled picker whose host stores only the dates shows a time as soon as it is chosen. Before,
+  the time row could stay as it was until the host passed another date.
+- An empty value from the host that removes the selected dates drops the times, as `clear()` does.
+  Before, the time row kept the time of the selection that was emptied. When the user takes the last
+  date out, the time stays for the next date, as before.
+- A controlled value without `times` no longer gets the times that came with the host value just
+  before it. Before, it could get those of the first value or of an earlier change in the picker.
+  Dates that `onChange` reported and the host passes back keep their times. From then on the picker
+  keeps those times, also for other dates that the host sets without `times`.
+- A time, `minTime` or `maxTime` that leaves out the minute or the second counts as 0 there. Before,
+  the comparison with the bounds failed, and any time could become `maxTime`.
+- The vanilla time list follows the locale when `time.use12Hours` is not set, as the option
+  documents. Before, it always showed a 12-hour clock.
+- The vanilla time list shows a chosen time that `minuteStep` leaves out, such as 10:10 with a step
+  of 30. Before, the list looked as if no time was chosen.
+- The vanilla time list is drawn again when `formatters.time` changes.
+- The vanilla time row has one field in `single` and `multiple` mode, named by `labels.singleLabel`,
+  as in React. Before, the field was named by `labels.startLabel`, which is `"Check-in"`, and
+  `multiple` mode showed a second field with two or more dates.
+
 ## [1.0.2] - 2026-12-28
 
 Hardening release. No export or option is removed or renamed. Some input that was accepted before is
@@ -372,7 +415,8 @@ under `import`, `.d.cts` under `require` — so CJS consumers on `moduleResoluti
 too. Three tree-shakeable entry points (`.`, `./core`, `./vanilla`), declared `sideEffects`, and npm
 provenance on publish.
 
-[Unreleased]: https://github.com/karthikbaikati/datepicker-nextgen/compare/v1.0.2...HEAD
+[Unreleased]: https://github.com/karthikbaikati/datepicker-nextgen/compare/v1.0.3...HEAD
+[1.0.3]: https://github.com/karthikbaikati/datepicker-nextgen/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/karthikbaikati/datepicker-nextgen/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/karthikbaikati/datepicker-nextgen/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/karthikbaikati/datepicker-nextgen/releases/tag/v1.0.0
