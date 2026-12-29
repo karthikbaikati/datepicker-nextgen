@@ -124,7 +124,8 @@ time stays for the next date.
 
 When the controlled value carries `times`, the host decides about them as it does about the dates.
 They leave with that value, unless the host answers `onChange` with the reported dates and gives no
-`times`. Those dates keep the times that were reported with them.
+`times`. Those dates keep the times that were reported with them. When several changes wait for an
+answer, they get the times of the last one.
 
 With `withSeconds` the time row lists the seconds from 00 to 59. Without it a time chosen in the row
 is a whole minute. In React the name of the field comes from the `secondLabel` prop of `TimePicker`,
