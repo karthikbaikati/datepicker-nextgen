@@ -94,8 +94,8 @@ longer than 64 characters is ignored, and the runtime zone is used.
 | `use12Hours`       | `boolean \| 'locale'` | `'locale'` | Hour cycle. `'locale'` follows the locale of the picker.  |
 | `defaultStartTime` | `PlainTime`           | —          | The time a picked start gets when it has none. See below. |
 | `defaultEndTime`   | `PlainTime`           | —          | The same for a picked end.                                |
-| `minTime`          | `PlainTime`           | —          | Times are clamped into `[minTime, maxTime]`.              |
-| `maxTime`          | `PlainTime`           | —          |                                                           |
+| `minTime`          | `PlainTime`           | —          | The earliest time that can be chosen. See below.          |
+| `maxTime`          | `PlainTime`           | —          | The latest time that can be chosen.                       |
 
 A `minuteStep` with a fraction is rounded down. A value that is not a finite number of 1 or more
 falls back to `30`. The React `TimePicker` lists the minutes of one hour, so it also falls back to
@@ -106,18 +106,25 @@ step of 30, is listed as well for as long as it is the chosen time.
 `defaultStartTime` and `defaultEndTime` need `enabled: true`. They apply when a date is picked with
 the pointer, the keyboard, typed text or a preset, and only to an end that has a date and no time.
 A time chosen earlier is kept. `single` and `multiple` mode use only `defaultStartTime`. The other
-modes use both. A default outside `minTime` and `maxTime` is moved to the nearest bound, and one
-that is not a time of day is ignored. Taking a date out of the selection adds no time.
+modes use both. A default that is not a time of day is ignored. Taking a date out of the selection
+adds no time.
+
+A chosen time or a default outside `minTime` and `maxTime` is moved to the nearest bound. The times in
+a value from the host or in a preset are kept as they are.
 
 A value from `value`, `defaultValue` or `setValue` gets no default. When it carries no `times`, the
-picker keeps the time that was chosen, or the default that was applied. An empty value that removes
-the selected dates drops it, as `clear()` does, and so does `setValue(null)`. A value with
+picker keeps the time that was chosen, or the default that was applied. `setValue` also keeps a time
+that came with `defaultValue` or with an earlier `setValue`. An empty value that removes the selected
+dates drops the time, as `clear()` does, and so does `setValue(null)`. A value with
 `times: { start: null, end: null }` removes it in any case.
 
 A host that controls the value can therefore store the dates alone. The picker keeps the time, and a
 default shows once the host passes the picked date back. When the user takes the last date out, the
-time stays for the next date. When the controlled value carries `times`, the host decides about them
-as it does about the dates, and they leave with that value.
+time stays for the next date.
+
+When the controlled value carries `times`, the host decides about them as it does about the dates.
+They leave with that value, unless the host passes back dates that `onChange` reported and gives no
+`times`. Those dates keep the times that were reported with them.
 
 With `withSeconds` the time row lists the seconds from 00 to 59. Without it a time chosen in the row
 is a whole minute. In React the name of the field comes from the `secondLabel` prop of `TimePicker`,

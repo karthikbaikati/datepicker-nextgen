@@ -1317,7 +1317,10 @@ export class DatePickerEngine implements DatePickerEngineApi {
     const st = this.state;
     const wait = this.settings.controlledValue && (st.hostKeepsTimes || !sameDates(next, st.value));
     st.reported = wait ? [...st.reported.slice(1 - MAX_REPORTED), next] : [];
-    if (!wait) st.value = next;
+    if (wait) return;
+    st.value = next;
+    // The picker made this value, so its times are no longer those of the host.
+    st.hostKeepsTimes = false;
   }
 
   /**
@@ -1339,11 +1342,12 @@ export class DatePickerEngine implements DatePickerEngineApi {
     if (accepted) {
       times = ownTimes(accepted);
       st.reported = st.reported.slice(answered + 1);
+    } else if (sameDates(next, st.value)) {
+      // A host that draws its old value again may still answer.
+      if (!st.hostKeepsTimes) times = ownTimes(st.value);
     } else {
-      const emptied = isSelectionEmpty(next) && !isSelectionEmpty(st.value);
-      if (!st.hostKeepsTimes && !emptied) times = ownTimes(st.value);
-      // A host that draws its old value again may still decide. One that moved on refused.
-      if (!sameDates(next, st.value)) st.reported = [];
+      if (!st.hostKeepsTimes && !isSelectionEmpty(next)) times = this.heldTimes(false);
+      st.reported = [];
     }
     st.hostKeepsTimes = ownTimes(next) !== undefined;
     st.value = withHeldTimes(next, times);
@@ -1356,7 +1360,7 @@ export class DatePickerEngine implements DatePickerEngineApi {
    */
   private withPickedTimes(value: SelectionValue, defaults = true): SelectionValue {
     const own = ownTimes(value);
-    const held = ownTimes(this.state.value);
+    const held = this.heldTimes(false);
     let start = own?.start ?? held?.start ?? null;
     let end = own?.end ?? held?.end ?? null;
 
@@ -1373,10 +1377,23 @@ export class DatePickerEngine implements DatePickerEngineApi {
     return unchanged ? value : withTimes(value, { start, end });
   }
 
+  /**
+   * The times for a value that brings none. A host may call twice before it passes a value
+   * back, and then the first call counts: after `clear` there are no times. With
+   * `timeChange`, the same goes for a time that was set. A pick leaves that out, because
+   * the host may have refused the time.
+   */
+  private heldTimes(timeChange: boolean): SelectionValue['times'] {
+    const { reported, value } = this.state;
+    const latest = reported[reported.length - 1];
+    const counts = latest && (sameDates(latest, value) ? timeChange : isSelectionEmpty(latest));
+    return ownTimes(counts ? latest : value);
+  }
+
   private normalizeIncoming(input: ValueInput): SelectionValue {
     const next = normalizeBounded(input, this.settings.mode);
     // An empty value drops the times, as `clear` does.
-    return isSelectionEmpty(next) ? next : withHeldTimes(next, ownTimes(this.state.value));
+    return isSelectionEmpty(next) ? next : withHeldTimes(next, this.heldTimes(true));
   }
 
   /** Re-derive the half-picked range state after a value arrives from outside. */

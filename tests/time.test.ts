@@ -51,6 +51,13 @@ function polluting<T>(key: string, value: unknown, run: () => T): T {
   }
 }
 
+/** A stay of two nights with a start and an end time. */
+const booking = (day: number, hour: number): SelectionValue => ({
+  dates: [],
+  range: { start: sep(day), end: sep(day + 2) },
+  times: { start: plainTime(hour, 0), end: plainTime(hour + 2, 0) },
+});
+
 describe('default times: picking a date', () => {
   it('gives a picked date the default start time and reports it', () => {
     const onChange = vi.fn<OnChange>();
@@ -519,11 +526,6 @@ describe('times: a host that refuses a pick', () => {
 });
 
 describe('times: a host that stores the times', () => {
-  const booking = (day: number, hour: number): SelectionValue => ({
-    dates: [],
-    range: { start: sep(day), end: sep(day + 2) },
-    times: { start: plainTime(hour, 0), end: plainTime(hour + 2, 0) },
-  });
   const stay: DatePreset = {
     id: 'stay',
     label: 'Stay',
@@ -555,6 +557,16 @@ describe('times: a host that stores the times', () => {
     expect(timesOf(picker)).toBeUndefined();
   });
 
+  it('forgets the times of a pick once it answered with its own', () => {
+    const picker = engine({ mode: 'range', value: booking(1, 14) });
+    const picked = { start: sep(20), end: null };
+    picker.select(sep(20));
+    picker.setOptions({ value: { ...booking(20, 8), range: picked } });
+    expect(timesOf(picker)?.start).toEqual(plainTime(8, 0));
+    picker.setOptions({ value: picked });
+    expect(timesOf(picker)).toBeUndefined();
+  });
+
   it('keeps the times when it passes back only the dates of a pick', () => {
     const picker = engine({ mode: 'range', value: booking(1, 14) });
     picker.select(sep(20));
@@ -569,6 +581,81 @@ describe('times: a host that stores the times', () => {
     picker.setOptions({ value: booking(1, 14) });
     picker.applyPreset('stay');
     expect(onChange.mock.calls.at(-1)?.[0].times).toEqual({ start: TWO, end: plainTime(16, 0) });
+  });
+});
+
+describe('times: two calls before the host answers', () => {
+  it('keeps a time that was set just before the value', () => {
+    const picker = engine({ mode: 'range', value: booking(1, 14) });
+    picker.setTime('start', TEN);
+    picker.setValue({ start: sep(20), end: sep(22) });
+    picker.setOptions({ value: { start: sep(20), end: sep(22) } });
+    expect(timesOf(picker)?.start).toEqual(TEN);
+  });
+
+  it('drops the time for a value that follows clear', () => {
+    const picker = engine({ mode: 'single', value: '2026-09-01' });
+    picker.setTime('start', TWO);
+    picker.clear();
+    picker.setValue('2026-09-08');
+    picker.setOptions({ value: '2026-09-08' });
+    expect(timesOf(picker)).toBeUndefined();
+  });
+
+  it('drops the time when the host clears and then sets its own value', () => {
+    const picker = engine({ mode: 'single', value: '2026-09-01' });
+    picker.setTime('start', TWO);
+    picker.clear();
+    picker.setOptions({ value: '2026-09-08' });
+    expect(timesOf(picker)).toBeUndefined();
+  });
+
+  it('keeps the time when the host draws the old value instead of the cleared one', () => {
+    const picker = engine({ mode: 'single', value: '2026-09-01' });
+    picker.setTime('start', TWO);
+    picker.clear();
+    picker.setOptions({ value: sep(1) });
+    expect(timesOf(picker)?.start).toEqual(TWO);
+  });
+
+  it('gives a preset that follows clear the default', () => {
+    const next = { id: 'next', label: 'Next', getValue: () => sep(8) };
+    const picker = engine({ mode: 'single', value: '2026-09-01', presets: [next] });
+    picker.setTime('start', TWO);
+    picker.clear();
+    picker.applyPreset('next');
+    picker.setOptions({ value: '2026-09-08' });
+    expect(timesOf(picker)?.start).toEqual(TEN);
+  });
+
+  it('gives a preset the time on screen, not one the host refused', () => {
+    const next = {
+      id: 'next',
+      label: 'Next',
+      getValue: () => ({ start: sep(8), end: sep(10) }),
+    };
+    const picker = engine({ mode: 'range', value: booking(1, 14), presets: [next] });
+    picker.setTime('start', TEN);
+    picker.applyPreset('next');
+    picker.setOptions({ value: { start: sep(8), end: sep(10) } });
+    expect(timesOf(picker)?.start).toEqual(TWO);
+  });
+});
+
+describe('times: a host that stops controlling the value for a while', () => {
+  it('keeps a time that was chosen in between', () => {
+    const picker = engine({ mode: 'range', value: booking(1, 14) });
+    picker.setOptions({ value: undefined });
+    picker.setTime('start', TEN);
+    picker.setOptions({ value: { start: sep(1), end: sep(3) } });
+    expect(timesOf(picker)?.start).toEqual(TEN);
+  });
+
+  it('drops the times of the last value when nothing was chosen in between', () => {
+    const picker = engine({ mode: 'range', value: booking(1, 14) });
+    picker.setOptions({ value: undefined });
+    picker.setOptions({ value: { start: sep(20), end: sep(22) } });
+    expect(timesOf(picker)).toBeUndefined();
   });
 });
 
