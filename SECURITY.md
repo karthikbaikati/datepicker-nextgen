@@ -35,8 +35,9 @@ below; nothing else is logged.
 
 Every consumer-supplied string reaches the DOM as text, never as markup:
 
-- The vanilla renderer (`src/vanilla/renderer.ts`) writes text only through `textContent`
-  (19 uses) and `createTextNode` (4 uses). There are no HTML-parsing sinks anywhere in `src/`.
+- The vanilla renderer (`src/vanilla/renderer.ts`) writes text only through `textContent` and
+  through text nodes made with `createTextNode`. There are no HTML-parsing sinks anywhere in
+  `src/`.
 - The React binding renders the same strings as JSX children, which React escapes.
 - `dayMeta.tooltip`, `dots[].label` and the weekday `long` name become a `title` attribute
   (`setAttribute('title', …)` / the `title` property in the vanilla renderer, the `title` prop
