@@ -665,10 +665,10 @@ Measured by installing the packed tarball and bundling it with esbuild — `--bu
 
 | You import                                           | gzip    |
 | ---------------------------------------------------- | ------- |
-| `createDatePicker` from `datepicker-nextgen/core`    | 23.5 kB |
-| everything from `datepicker-nextgen/core`            | 25.8 kB |
-| `createDatePicker` from `datepicker-nextgen/vanilla` | 33.6 kB |
-| `DatePicker` from `datepicker-nextgen`               | 34.6 kB |
+| `createDatePicker` from `datepicker-nextgen/core`    | 23.7 kB |
+| everything from `datepicker-nextgen/core`            | 26.0 kB |
+| `createDatePicker` from `datepicker-nextgen/vanilla` | 33.8 kB |
+| `DatePicker` from `datepicker-nextgen`               | 34.8 kB |
 | `styles.css`                                         | 19.3 kB |
 
 Two honest caveats about those numbers:

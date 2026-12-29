@@ -74,6 +74,7 @@ import {
   isSelectionEmpty,
   normalizeValueInput,
   sameDates,
+  selectionEquals,
   selectionDuration,
   unitRangeFor,
   withTimes,
@@ -196,10 +197,13 @@ interface EngineState {
   activeField: ActiveField;
   anchor: PlainDate | null;
   /**
-   * The values a controlled host was told about and has not passed back yet, oldest first.
-   * A host that stores only the dates passes them back without the times.
+   * The times the picker holds: those of the last value it produced or took from the host.
+   * A value that brings no times gets these. They are ahead of `value` for as long as a
+   * controlled host has not answered.
    */
-  reported: readonly SelectionValue[];
+  times: SelectionValue['times'];
+  /** What a controlled host was told about and has not passed back yet, oldest first. */
+  reported: readonly ReportedValue[];
   /** Whether the controlled value of the host carries times. If not, the picker keeps them. */
   hostKeepsTimes: boolean;
   announcement: string;
@@ -257,12 +261,23 @@ interface PickOptions {
   restart?: boolean;
 }
 
+/** A value that a controlled host was told about. */
+interface ReportedValue {
+  value: SelectionValue;
+  /** The default times in it. The picker holds them once the host passes the value back. */
+  defaults: SelectionValue['times'];
+  /** Only the time changed, and the host may refuse it while the old one is on screen. */
+  isTimeChange: boolean;
+}
+
 interface ApplyValueMeta {
   reason: ChangeReason;
   preset?: DatePreset;
   date?: PlainDate;
   /** Move the view to the value's start instead of only scrolling it into sight. */
   jumpToStart?: boolean;
+  /** The default times that were added to the value. */
+  defaults?: SelectionValue['times'];
 }
 
 /**
@@ -399,6 +414,36 @@ function withHeldTimes(value: SelectionValue, times: SelectionValue['times']): S
   return times && !ownTimes(value) ? sealValue(withTimes(value, times)) : value;
 }
 
+/**
+ * Whether the value of a host is `known`. A host that stores only the dates passes no
+ * times, so a value without times is compared by its dates.
+ */
+function isPassedBack(value: SelectionValue, known: SelectionValue): boolean {
+  if (!ownTimes(value)) return sameDates(value, known);
+  return ownTimes(known) !== undefined && selectionEquals(value, known);
+}
+
+/** `value` with the times of `times` for each end that has none. */
+function withMissingTimes(value: SelectionValue, times: SelectionValue['times']): SelectionValue {
+  if (!times) return value;
+  const own = ownTimes(value);
+  const start = own?.start ?? times.start;
+  const end = own?.end ?? times.end;
+  const unchanged = start === (own?.start ?? null) && end === (own?.end ?? null);
+  return unchanged ? value : sealValue(withTimes(value, { start, end }));
+}
+
+/** `times` without the ends that `taken` has. */
+function withoutTimes(
+  times: SelectionValue['times'],
+  taken: SelectionValue['times'],
+): SelectionValue['times'] {
+  if (!times || !taken) return times;
+  const start = taken.start ? null : times.start;
+  const end = taken.end ? null : times.end;
+  return start || end ? { start, end } : undefined;
+}
+
 function resolveFirstDayOfWeek(option: EngineOptions['firstDayOfWeek'], locale: string): number {
   if (option === undefined || option === 'locale') return localeFirstDayOfWeek(locale);
   const day = Math.trunc(Number(option));
@@ -448,6 +493,7 @@ export class DatePickerEngine implements DatePickerEngineApi {
       view: 'day',
       activeField: pending ? 'end' : 'start',
       anchor: pending ? value.range.start : null,
+      times: ownTimes(value),
       reported: [],
       hostKeepsTimes: settings.controlledValue && ownTimes(value) !== undefined,
       announcement: '',
@@ -628,6 +674,11 @@ export class DatePickerEngine implements DatePickerEngineApi {
       this.state.value = normalizeBounded(this.state.value, s.mode);
       this.syncPending();
     }
+    if (!s.controlledValue && this.state.reported.length > 0) {
+      // The host gave the value up, so no answer comes any more.
+      this.state.reported = [];
+      this.state.times = ownTimes(this.state.value);
+    }
 
     if (s.controlledMonth) {
       const month = readDate(this.options.month);
@@ -764,9 +815,16 @@ export class DatePickerEngine implements DatePickerEngineApi {
     const clamped = clampSelectionByRole(produced, s.constraints, this.constraintContext());
     if (!clamped) return;
 
+    // A time that the host may still refuse is left out. The one on screen counts.
+    const { value, times, reported } = this.state;
+    const held = reported[reported.length - 1]?.isTimeChange ? ownTimes(value) : times;
+    const chosen = withMissingTimes(clamped, held);
+    const defaults = this.defaultTimesFor(chosen);
+
     const applied = preset;
-    const next = sealValue(this.withPickedTimes(clamped));
-    this.applyValue(next, { reason: 'preset', preset: applied, jumpToStart: true }, () => {
+    const next = sealValue(withMissingTimes(chosen, defaults));
+    const meta: ApplyValueMeta = { reason: 'preset', preset: applied, jumpToStart: true, defaults };
+    this.applyValue(next, meta, () => {
       this.invoke('onPresetApply', this.options.onPresetApply, applied, next);
     });
   }
@@ -867,7 +925,7 @@ export class DatePickerEngine implements DatePickerEngineApi {
         : { start: bounded, end: current.end };
 
     const next = sealValue(withTimes(this.state.value, times));
-    this.store(next);
+    this.store(next, undefined, true);
     this.markDirty();
     this.notify();
 
@@ -1247,8 +1305,9 @@ export class DatePickerEngine implements DatePickerEngineApi {
 
     // A click on the date that is already selected changes nothing, so it adds no time.
     // Neither does a click that takes a date out, because it picks none.
+    const defaults = result.reason === 'deselect' ? undefined : this.defaultTimesFor(result.value);
     const value = result.changed
-      ? sealValue(this.withPickedTimes(result.value, result.reason !== 'deselect'))
+      ? sealValue(withMissingTimes(result.value, defaults))
       : result.value;
 
     // Selection always happens in the day grid, so a pick lands the user back on it.
@@ -1256,7 +1315,7 @@ export class DatePickerEngine implements DatePickerEngineApi {
     this.state.activeField = result.activeField;
     this.state.anchor = result.anchor;
     this.state.focusedDate = date;
-    if (result.changed) this.store(value);
+    if (result.changed) this.store(value, defaults);
     this.ensureVisible(date);
     this.state.previewRange = this.buildPreview();
     this.state.announcement = this.describe(value);
@@ -1281,7 +1340,7 @@ export class DatePickerEngine implements DatePickerEngineApi {
     const next = sealValue(input);
     const pending = isRangeMode(s.mode) && !!next.range.start && !next.range.end;
 
-    this.store(next);
+    this.store(next, ownOption(meta, 'defaults'));
     this.state.view = 'day';
     this.state.anchor = pending ? next.range.start : null;
     this.state.activeField = pending ? 'end' : 'start';
@@ -1313,87 +1372,86 @@ export class DatePickerEngine implements DatePickerEngineApi {
    * host that stores only the dates has nothing to pass back when just a time changed,
    * so the picker stores that change itself.
    */
-  private store(next: SelectionValue): void {
+  private store(
+    next: SelectionValue,
+    defaults?: SelectionValue['times'],
+    isTimeChange = false,
+  ): void {
     const st = this.state;
-    const wait = this.settings.controlledValue && (st.hostKeepsTimes || !sameDates(next, st.value));
-    st.reported = wait ? [...st.reported.slice(1 - MAX_REPORTED), next] : [];
-    if (wait) return;
+    const { controlledValue } = this.settings;
+    const wait = controlledValue && (st.hostKeepsTimes || !sameDates(next, st.value));
+
+    if (controlledValue) {
+      const earlier = st.reported.slice(1 - MAX_REPORTED);
+      st.reported = [...earlier, { value: next, defaults, isTimeChange }];
+    }
+    if (wait) {
+      // The host may refuse the value, and then no default may stay behind.
+      st.times = withoutTimes(ownTimes(next), defaults);
+      return;
+    }
     st.value = next;
-    // The picker made this value, so its times are no longer those of the host.
+    st.times = ownTimes(next);
+    // The picker made this value, so its times are not those of the host.
     st.hostKeepsTimes = false;
   }
 
   /**
-   * Stores the controlled value of the host. When it carries no times, the times come from
-   * the picker:
+   * Stores the controlled value of the host. A host that passes what is on screen only
+   * draws again, so what it was told about keeps waiting. When the value carries no times:
    *
-   * - The host passes back dates it was told about. The times reported with them come
-   *   along, a default time included. A host may answer several picks late, in order.
-   * - The host sets other dates. The times the picker keeps stay. Those that came with the
-   *   last value of the host go with it, and an emptied selection has none, as after `clear`.
+   * - Dates that are on screen already keep the times on screen.
+   * - Dates it was told about get the times the picker holds, and the defaults that were
+   *   reported with them last. A host may answer several changes late, in order, so only
+   *   the first report with these dates and the ones before it are answered.
+   * - Other dates get the times the picker holds as well. An emptied selection has none, as
+   *   after `clear`, and times that came with the last value of the host leave with it.
    */
   private takeHostValue(): void {
     const st = this.state;
     const next = normalizeBounded(this.options.value ?? null, this.settings.mode);
-    let times: SelectionValue['times'];
-    let answered = st.reported.length - 1;
-    while (answered >= 0 && !sameDates(next, st.reported[answered] ?? next)) answered -= 1;
-    const accepted = st.reported[answered];
-    if (accepted) {
-      times = ownTimes(accepted);
-      st.reported = st.reported.slice(answered + 1);
-    } else if (sameDates(next, st.value)) {
-      // A host that draws its old value again may still answer.
-      if (!st.hostKeepsTimes) times = ownTimes(st.value);
+    const own = ownTimes(next);
+
+    if (isPassedBack(next, st.value) && (own || !st.hostKeepsTimes)) {
+      st.value = withHeldTimes(next, ownTimes(st.value));
+      st.hostKeepsTimes = own !== undefined;
+      return;
+    }
+
+    const matches = st.reported.filter((report) => isPassedBack(next, report.value));
+    const [first] = matches;
+    const last = matches[matches.length - 1];
+    // The picker holds the times of the last change. They count once that one is answered.
+    const answersLast = last === st.reported[st.reported.length - 1];
+    if (first) {
+      st.value = withMissingTimes(withHeldTimes(next, st.times), last?.defaults);
+      st.reported = st.reported.slice(st.reported.indexOf(first) + 1);
     } else {
-      if (!st.hostKeepsTimes && !isSelectionEmpty(next)) times = this.heldTimes(false);
+      const dropsTimes = st.hostKeepsTimes || isSelectionEmpty(next);
+      st.value = dropsTimes ? next : withHeldTimes(next, st.times);
       st.reported = [];
     }
-    st.hostKeepsTimes = ownTimes(next) !== undefined;
-    st.value = withHeldTimes(next, times);
+    st.hostKeepsTimes = own !== undefined;
+    if (!first || answersLast) st.times = ownTimes(st.value);
   }
 
-  /**
-   * The times a picked value leaves with: its own, or the ones chosen before. With
-   * `defaults`, and with the time selection on, an end that has a date and still has no
-   * time gets the default for that end.
-   */
-  private withPickedTimes(value: SelectionValue, defaults = true): SelectionValue {
-    const own = ownTimes(value);
-    const held = this.heldTimes(false);
-    let start = own?.start ?? held?.start ?? null;
-    let end = own?.end ?? held?.end ?? null;
-
+  /** The default time for each end that has a date and no time, with the time selection on. */
+  private defaultTimesFor(value: SelectionValue): SelectionValue['times'] {
     const options = this.options.time;
-    if (defaults && timeOption(options, 'enabled') === true) {
-      const rangeLike = isRangeMode(this.settings.mode);
-      const hasStart = rangeLike ? value.range.start !== null : value.dates.length > 0;
-      const hasEnd = rangeLike && value.range.end !== null;
-      if (start === null && hasStart) start = defaultTime(options, 'defaultStartTime');
-      if (end === null && hasEnd) end = defaultTime(options, 'defaultEndTime');
-    }
-
-    const unchanged = start === (own?.start ?? null) && end === (own?.end ?? null);
-    return unchanged ? value : withTimes(value, { start, end });
-  }
-
-  /**
-   * The times for a value that brings none. A host may call twice before it passes a value
-   * back, and then the first call counts: after `clear` there are no times. With
-   * `timeChange`, the same goes for a time that was set. A pick leaves that out, because
-   * the host may have refused the time.
-   */
-  private heldTimes(timeChange: boolean): SelectionValue['times'] {
-    const { reported, value } = this.state;
-    const latest = reported[reported.length - 1];
-    const counts = latest && (sameDates(latest, value) ? timeChange : isSelectionEmpty(latest));
-    return ownTimes(counts ? latest : value);
+    if (timeOption(options, 'enabled') !== true) return undefined;
+    const own = ownTimes(value);
+    const rangeLike = isRangeMode(this.settings.mode);
+    const hasStart = rangeLike ? value.range.start !== null : value.dates.length > 0;
+    const hasEnd = rangeLike && value.range.end !== null;
+    const start = hasStart && !own?.start ? defaultTime(options, 'defaultStartTime') : null;
+    const end = hasEnd && !own?.end ? defaultTime(options, 'defaultEndTime') : null;
+    return start || end ? { start, end } : undefined;
   }
 
   private normalizeIncoming(input: ValueInput): SelectionValue {
     const next = normalizeBounded(input, this.settings.mode);
     // An empty value drops the times, as `clear` does.
-    return isSelectionEmpty(next) ? next : withHeldTimes(next, this.heldTimes(true));
+    return isSelectionEmpty(next) ? next : withHeldTimes(next, this.state.times);
   }
 
   /** Re-derive the half-picked range state after a value arrives from outside. */

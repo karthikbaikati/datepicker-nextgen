@@ -457,7 +457,7 @@ function createInstance(
     const { anchor, value } = engine.getSnapshot();
     const pending = anchor !== null && !isSameDay(anchor, openStart);
     if (reportedChanges !== changesOnOpen || pending || !selectionEquals(valueOnOpen, value)) {
-      engine.setValue(valueToRestore(valueOnOpen, value));
+      engine.setValue(valueToRestore(valueOnOpen, value, options.time));
       return;
     }
     // The panel still opens on the days, the field and the selected date the next time.
@@ -781,7 +781,7 @@ function createInstance(
           // They go where a `defaultValue` would have put them.
           // Nobody picked the date, so it gets no default time either.
           const { value } = engine.getSnapshot();
-          engine.setValue(valueToRestore(withTimes(value, times), value));
+          engine.setValue(valueToRestore(withTimes(value, times), value, options.time));
           const month = options.defaultMonth ?? value.range.start ?? value.dates[0];
           if (month) engine.goToMonth(month);
         } else {

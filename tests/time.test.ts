@@ -489,6 +489,14 @@ describe('times: a host that refuses a pick', () => {
     expect(timesOf(picker)?.start).toEqual(TEN);
   });
 
+  it('leaves no default of a preset behind for another value of the host', () => {
+    const next = { id: 'next', label: 'Next', getValue: () => sep(8) };
+    const picker = engine({ mode: 'single', value: sep(1), presets: [next] });
+    picker.applyPreset('next');
+    picker.setOptions({ value: sep(2) });
+    expect(timesOf(picker)).toBeUndefined();
+  });
+
   it('leaves no default behind once the host moved on', () => {
     const picker = engine({ mode: 'single', value: sep(1) });
     picker.select(sep(20));
@@ -567,6 +575,15 @@ describe('times: a host that stores the times', () => {
     expect(timesOf(picker)).toBeUndefined();
   });
 
+  it('forgets a report once it was answered', () => {
+    const picker = engine({ mode: 'range', value: booking(1, 14) });
+    const picked = { start: sep(20), end: null };
+    picker.select(sep(20));
+    picker.setOptions({ value: { ...booking(20, 14), range: picked } });
+    picker.setOptions({ value: picked });
+    expect(timesOf(picker)).toBeUndefined();
+  });
+
   it('keeps the times when it passes back only the dates of a pick', () => {
     const picker = engine({ mode: 'range', value: booking(1, 14) });
     picker.select(sep(20));
@@ -591,6 +608,61 @@ describe('times: two calls before the host answers', () => {
     picker.setValue({ start: sep(20), end: sep(22) });
     picker.setOptions({ value: { start: sep(20), end: sep(22) } });
     expect(timesOf(picker)?.start).toEqual(TEN);
+  });
+
+  it('takes over a time that the host changed itself', () => {
+    const picker = engine({ mode: 'range', value: booking(1, 14) });
+    picker.setOptions({ value: booking(1, 10) });
+    picker.setValue({ start: sep(20), end: sep(22) });
+    picker.setOptions({ value: { start: sep(20), end: sep(22) } });
+    expect(timesOf(picker)?.start).toEqual(TEN);
+  });
+
+  it('keeps an accepted default after the same preset was applied twice', () => {
+    const next = { id: 'next', label: 'Next', getValue: () => sep(8) };
+    const picker = engine({ mode: 'single', value: '2026-09-01', presets: [next] });
+    picker.applyPreset('next');
+    picker.applyPreset('next');
+    picker.setOptions({ value: '2026-09-08' });
+    picker.setValue('2026-09-20');
+    picker.setOptions({ value: '2026-09-20' });
+    expect(timesOf(picker)?.start).toEqual(TEN);
+  });
+
+  it('keeps the time of a value for the next value', () => {
+    const picker = engine({ mode: 'range', value: { start: sep(1), end: sep(3) } });
+    picker.setValue(booking(8, 14));
+    picker.setValue({ start: sep(20), end: sep(22) });
+    picker.setOptions({ value: { start: sep(20), end: sep(22) } });
+    expect(timesOf(picker)?.start).toEqual(TWO);
+  });
+
+  it('drops the time for each preset that follows clear', () => {
+    const presetFor = (day: number): DatePreset => ({
+      id: String(day),
+      label: String(day),
+      getValue: () => sep(day),
+    });
+    const presets = [presetFor(8), presetFor(9)];
+    const picker = createDatePicker({ mode: 'single', today: TODAY, value: '2026-09-01', presets });
+    picker.setTime('start', TWO);
+    picker.clear();
+    picker.applyPreset('8');
+    picker.applyPreset('9');
+    picker.setOptions({ value: '2026-09-09' });
+    expect(timesOf(picker)?.start ?? null).toBeNull();
+  });
+
+  it('brings the time back when the host answers clear and the old value late', () => {
+    const old = { start: sep(1), end: sep(3) };
+    const picker = engine({ mode: 'range', value: old });
+    picker.setTime('start', TWO);
+    const { value } = picker.getSnapshot();
+    picker.clear();
+    picker.setValue(value);
+    picker.setOptions({ value: null });
+    picker.setOptions({ value: { ...old } });
+    expect(timesOf(picker)?.start).toEqual(TWO);
   });
 
   it('drops the time for a value that follows clear', () => {
@@ -651,6 +723,22 @@ describe('times: a host that stops controlling the value for a while', () => {
     expect(timesOf(picker)?.start).toEqual(TEN);
   });
 
+  it('forgets what waited for an answer', () => {
+    const picker = engine({ mode: 'single', value: '2026-09-01' });
+    picker.select(sep(20));
+    picker.setOptions({ value: undefined });
+    picker.setOptions({ value: '2026-09-20' });
+    expect(timesOf(picker)).toBeUndefined();
+  });
+
+  it('goes back to the time on screen when a value with another time waited', () => {
+    const picker = engine({ mode: 'range', value: booking(1, 14) });
+    picker.setValue(booking(8, 9));
+    picker.setOptions({ value: undefined });
+    picker.setValue({ start: sep(20), end: sep(22) });
+    expect(timesOf(picker)?.start).toEqual(TWO);
+  });
+
   it('drops the times of the last value when nothing was chosen in between', () => {
     const picker = engine({ mode: 'range', value: booking(1, 14) });
     picker.setOptions({ value: undefined });
@@ -678,6 +766,12 @@ describe('times: values that carry none', () => {
     picker.select(sep(10));
     picker.setValue(null);
     expect(timesOf(picker)).toBeUndefined();
+  });
+
+  it('keeps the times of `defaultValue` for `setValue`', () => {
+    const picker = engine({ mode: 'range', defaultValue: booking(1, 14) });
+    picker.setValue({ start: sep(20), end: sep(22) });
+    expect(timesOf(picker)?.start).toEqual(TWO);
   });
 
   it('drops a time that has no date when the value is emptied', () => {
@@ -714,14 +808,25 @@ describe('valueToRestore', () => {
   const none = { start: null, end: null };
 
   it('returns a value with times of its own as it is', () => {
-    expect(valueToRestore(timed, plain)).toBe(timed);
+    expect(valueToRestore(timed, plain, { enabled: true })).toBe(timed);
   });
 
   it('says that a value has no times when some were chosen since', () => {
-    expect(valueToRestore(plain, timed).times).toEqual(none);
+    expect(valueToRestore(plain, timed, undefined).times).toEqual(none);
+  });
+
+  // The host refused a preset that brought a time, so nothing on screen shows that time.
+  it('says that a value has no times whenever the time selection is on', () => {
+    const late = { id: 'late', label: 'Late', getValue: () => ({ ...timed, dates: [sep(8)] }) };
+    const picker = engine({ mode: 'single', value: '2026-09-01', presets: [late] });
+    const { value } = picker.getSnapshot();
+    picker.applyPreset('late');
+    picker.setValue(valueToRestore(value, picker.getSnapshot().value, { enabled: true }));
+    expect(timesOf(picker)).toEqual(none);
   });
 
   it('returns the value as it is when no time is involved', () => {
-    expect(valueToRestore(plain, plain)).toBe(plain);
+    expect(valueToRestore(plain, plain, undefined)).toBe(plain);
+    expect(valueToRestore(plain, plain, { enabled: false })).toBe(plain);
   });
 });

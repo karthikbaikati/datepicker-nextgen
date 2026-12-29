@@ -270,13 +270,15 @@ export const DatePicker = forwardRef<HTMLDivElement, DatePickerProps>(function D
     if (isOpen) valueAtOpenRef.current = engine.getSnapshot().value;
   }, [isOpen, engine]);
 
+  const timeOptions = own.time;
   const handleCancel = useCallback(() => {
     const restore = valueAtOpenRef.current;
     if (restore) {
-      actions.setValue(valueToRestore(restore, engine.getSnapshot().value), 'controlled');
+      const { value } = engine.getSnapshot();
+      actions.setValue(valueToRestore(restore, value, timeOptions), 'controlled');
     }
     setOpen(false);
-  }, [actions, engine, setOpen]);
+  }, [actions, engine, setOpen, timeOptions]);
 
   const handleApply = useCallback(() => setOpen(false), [setOpen]);
 
@@ -292,7 +294,7 @@ export const DatePicker = forwardRef<HTMLDivElement, DatePickerProps>(function D
   // `own` is a copy of the props only. `time` is still the host's object, so
   // `enabled` is read from that object itself. A polluted `Object.prototype`
   // must not turn the time row on for a host that left the field out.
-  const withTime = ownField(own.time, 'enabled') === true;
+  const withTime = ownField(timeOptions, 'enabled') === true;
 
   // State, not a ref: the popover has to re-render once the anchor node
   // exists, otherwise the first open measures against `null`. The same node is
@@ -341,7 +343,7 @@ export const DatePicker = forwardRef<HTMLDivElement, DatePickerProps>(function D
         renderMonthCaption={renderMonthCaption}
       />
 
-      {withTime ? <TimePicker time={own.time} /> : null}
+      {withTime ? <TimePicker time={timeOptions} /> : null}
 
       {withPresets ? <PresetList showClear={showClear} renderPreset={renderPreset} /> : null}
 

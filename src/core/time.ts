@@ -73,10 +73,17 @@ export function defaultTime(
 
 /**
  * The value to hand to `setValue` so that the picker goes back to `value`. `setValue`
- * keeps the times of `current` when the value it gets carries none. A value from before
- * any time was chosen therefore has to say that it has no times.
+ * keeps the times the picker holds when the value it gets carries none. A value from
+ * before any time was chosen therefore has to say that it has no times. `current` does not
+ * show a time that a controlled host has not passed back, so with the time selection on
+ * the value always says it.
  */
-export function valueToRestore(value: SelectionValue, current: SelectionValue): SelectionValue {
-  if (ownTimes(value) || !ownTimes(current)) return value;
-  return withTimes(value, { start: null, end: null });
+export function valueToRestore(
+  value: SelectionValue,
+  current: SelectionValue,
+  options: TimeOptions | null | undefined,
+): SelectionValue {
+  if (ownTimes(value)) return value;
+  const mayHoldTimes = ownTimes(current) !== undefined || timeOption(options, 'enabled') === true;
+  return mayHoldTimes ? withTimes(value, { start: null, end: null }) : value;
 }
