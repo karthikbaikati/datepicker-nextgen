@@ -39,9 +39,9 @@ update.
   Before, the time row kept the time of the selection that was emptied. When the user takes the last
   date out, the time stays for the next date, as before.
 - A controlled value without `times` no longer gets the times that came with the host value just
-  before it. Before, it got those of the first value. Dates that `onChange` reported and the host
-  passes back keep their times. From then on the picker keeps those times, also for other dates that
-  the host sets without `times`.
+  before it. Before, it could get those of the first value or of an earlier change in the picker.
+  Dates that `onChange` reported and the host passes back keep their times. From then on the picker
+  keeps those times, also for other dates that the host sets without `times`.
 - A time, `minTime` or `maxTime` that leaves out the minute or the second counts as 0 there. Before,
   the comparison with the bounds failed, and any time could become `maxTime`.
 - The vanilla time list follows the locale when `time.use12Hours` is not set, as the option

@@ -266,8 +266,8 @@ interface ReportedValue {
   value: SelectionValue;
   /** The default times in it. The picker holds them once the host passes the value back. */
   defaults: SelectionValue['times'];
-  /** Only the time changed, and the host may refuse it while the old one is on screen. */
-  isTimeChange: boolean;
+  /** The change brought a time of its own, which the host may refuse. */
+  bringsTimes: boolean;
 }
 
 interface ApplyValueMeta {
@@ -278,6 +278,8 @@ interface ApplyValueMeta {
   jumpToStart?: boolean;
   /** The default times that were added to the value. */
   defaults?: SelectionValue['times'];
+  /** The value came with times, before the held and the default ones were added. */
+  bringsTimes?: boolean;
 }
 
 /**
@@ -777,7 +779,10 @@ export class DatePickerEngine implements DatePickerEngineApi {
 
   setValue(value: ValueInput, reason: ChangeReason = 'controlled'): void {
     if (this.destroyed) return;
-    this.applyValue(this.normalizeIncoming(value), { reason });
+    const own = normalizeBounded(value, this.settings.mode);
+    // An empty value drops the times, as `clear` does.
+    const next = isSelectionEmpty(own) ? own : withHeldTimes(own, this.state.times);
+    this.applyValue(next, { reason, bringsTimes: ownTimes(own) !== undefined });
   }
 
   /** The selection in the host's own date type, shaped by the current mode. */
@@ -817,13 +822,19 @@ export class DatePickerEngine implements DatePickerEngineApi {
 
     // A time that the host may still refuse is left out. The one on screen counts.
     const { value, times, reported } = this.state;
-    const held = reported[reported.length - 1]?.isTimeChange ? ownTimes(value) : times;
+    const held = reported[reported.length - 1]?.bringsTimes ? ownTimes(value) : times;
     const chosen = withMissingTimes(clamped, held);
     const defaults = this.defaultTimesFor(chosen);
 
     const applied = preset;
     const next = sealValue(withMissingTimes(chosen, defaults));
-    const meta: ApplyValueMeta = { reason: 'preset', preset: applied, jumpToStart: true, defaults };
+    const meta: ApplyValueMeta = {
+      reason: 'preset',
+      preset: applied,
+      jumpToStart: true,
+      defaults,
+      bringsTimes: ownTimes(clamped) !== undefined,
+    };
     this.applyValue(next, meta, () => {
       this.invoke('onPresetApply', this.options.onPresetApply, applied, next);
     });
@@ -1340,7 +1351,7 @@ export class DatePickerEngine implements DatePickerEngineApi {
     const next = sealValue(input);
     const pending = isRangeMode(s.mode) && !!next.range.start && !next.range.end;
 
-    this.store(next, ownOption(meta, 'defaults'));
+    this.store(next, ownOption(meta, 'defaults'), ownOption(meta, 'bringsTimes'));
     this.state.view = 'day';
     this.state.anchor = pending ? next.range.start : null;
     this.state.activeField = pending ? 'end' : 'start';
@@ -1375,7 +1386,7 @@ export class DatePickerEngine implements DatePickerEngineApi {
   private store(
     next: SelectionValue,
     defaults?: SelectionValue['times'],
-    isTimeChange = false,
+    bringsTimes = false,
   ): void {
     const st = this.state;
     const { controlledValue } = this.settings;
@@ -1383,7 +1394,7 @@ export class DatePickerEngine implements DatePickerEngineApi {
 
     if (controlledValue) {
       const earlier = st.reported.slice(1 - MAX_REPORTED);
-      st.reported = [...earlier, { value: next, defaults, isTimeChange }];
+      st.reported = [...earlier, { value: next, defaults, bringsTimes }];
     }
     if (wait) {
       // The host may refuse the value, and then no default may stay behind.
@@ -1400,7 +1411,8 @@ export class DatePickerEngine implements DatePickerEngineApi {
    * Stores the controlled value of the host. A host that passes what is on screen only
    * draws again, so what it was told about keeps waiting. When the value carries no times:
    *
-   * - Dates that are on screen already keep the times on screen.
+   * - Dates that are on screen already keep the times on screen, unless those came with the
+   *   last value of the host. Then the next two rules decide.
    * - Dates it was told about get the times the picker holds, and the defaults that were
    *   reported with them last. A host may answer several changes late, in order, so only
    *   the first report with these dates and the ones before it are answered.
@@ -1413,6 +1425,11 @@ export class DatePickerEngine implements DatePickerEngineApi {
     const own = ownTimes(next);
 
     if (isPassedBack(next, st.value) && (own || !st.hostKeepsTimes)) {
+      if (own && !st.hostKeepsTimes) {
+        // The host answers a change that the picker stored itself.
+        const answered = st.reported.findIndex((report) => isPassedBack(next, report.value));
+        st.reported = st.reported.slice(answered + 1);
+      }
       st.value = withHeldTimes(next, ownTimes(st.value));
       st.hostKeepsTimes = own !== undefined;
       return;
@@ -1446,12 +1463,6 @@ export class DatePickerEngine implements DatePickerEngineApi {
     const start = hasStart && !own?.start ? defaultTime(options, 'defaultStartTime') : null;
     const end = hasEnd && !own?.end ? defaultTime(options, 'defaultEndTime') : null;
     return start || end ? { start, end } : undefined;
-  }
-
-  private normalizeIncoming(input: ValueInput): SelectionValue {
-    const next = normalizeBounded(input, this.settings.mode);
-    // An empty value drops the times, as `clear` does.
-    return isSelectionEmpty(next) ? next : withHeldTimes(next, this.state.times);
   }
 
   /** Re-derive the half-picked range state after a value arrives from outside. */

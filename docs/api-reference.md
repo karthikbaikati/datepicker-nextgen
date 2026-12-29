@@ -123,7 +123,7 @@ default shows once the host passes the picked date back. When the user takes the
 time stays for the next date.
 
 When the controlled value carries `times`, the host decides about them as it does about the dates.
-They leave with that value, unless the host passes back dates that `onChange` reported and gives no
+They leave with that value, unless the host answers `onChange` with the reported dates and gives no
 `times`. Those dates keep the times that were reported with them.
 
 With `withSeconds` the time row lists the seconds from 00 to 59. Without it a time chosen in the row

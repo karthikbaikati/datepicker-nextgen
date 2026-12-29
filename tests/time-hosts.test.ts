@@ -4,8 +4,8 @@
  * One rule covers every order of calls: a host that accepts each change ends with the same
  * dates and times as a picker without a host that gets the same calls. It makes no
  * difference whether the host answers inside `onChange`, once after several calls as React
- * does, or late and in order. The calls are random and the seeds are fixed, so a failure
- * can be repeated.
+ * does, or late and in order. A second rule covers hosts that refuse a change. The calls
+ * are random and the seeds are fixed, so a failure can be repeated.
  */
 import { describe, expect, it } from 'vitest';
 import { createDatePicker } from '../src/core/engine';
@@ -132,7 +132,7 @@ function run(seed: number, { answers, stores, mode, defaults }: Setup): void {
     call(controlled);
     call(free);
   };
-  /** Set while a time waits that the host may still refuse. A preset leaves it out then. */
+  /** Set while a change waits that brought a time. A preset leaves that time out. */
   let timeWaits = false;
 
   for (let step = 0; step < STEPS; step += 1) {
@@ -160,6 +160,7 @@ function run(seed: number, { answers, stores, mode, defaults }: Setup): void {
         });
         break;
       case 2:
+        timeWaits = true;
         both(`setValue(${String(day)} at ${String(hour)})`, (picker) => {
           picker.setValue(valueOf(mode, day, hour));
         });
@@ -172,6 +173,7 @@ function run(seed: number, { answers, stores, mode, defaults }: Setup): void {
       case 4: {
         if (timeWaits) break;
         const id = random(2) === 0 ? 'plain' : 'timed';
+        timeWaits = id === 'timed';
         both(`applyPreset(${id})`, (picker) => {
           picker.applyPreset(id);
         });
@@ -233,6 +235,82 @@ describe.each(ANSWERS)('a host that answers %s', (answers) => {
       it.each([false, true])('ends like a picker without a host (defaults: %s)', (defaults) => {
         for (let seed = 1; seed <= SEEDS; seed += 1) run(seed, { answers, stores, mode, defaults });
       });
+    });
+  });
+});
+
+/**
+ * A second rule, for hosts that refuse some changes: a refused change leaves no trace. The
+ * next click, preset or time gives the same result as in a picker that never got the
+ * refused call.
+ */
+function runRefusing(seed: number, { stores, mode, defaults }: Omit<Setup, 'answers'>): void {
+  const random = randomSource(seed);
+  const options: EngineOptions = {
+    mode,
+    today: sep(1),
+    locale: 'en-US',
+    presets: presetsOf(mode),
+    time: {
+      enabled: true,
+      ...(defaults ? { defaultStartTime: plainTime(10, 0), defaultEndTime: plainTime(11, 0) } : {}),
+    },
+  };
+  const opening = valueOf(mode, 1, 9);
+  let refuses = false;
+  let kept = stored(opening, stores);
+  const controlled = createDatePicker({
+    ...options,
+    value: kept,
+    onChange: (value) => {
+      if (!refuses) kept = stored(value, stores);
+      // A host that refuses may draw its old value again, or do nothing.
+      else if (random(2) === 0 || kept === null || typeof kept === 'string') return;
+      else kept = { ...(kept as object) } as ValueInput;
+      controlled.setOptions({ value: kept });
+    },
+  });
+  const free = createDatePicker({
+    ...options,
+    defaultValue: stores === 'the times too' ? opening : valueOf(mode, 1),
+  });
+
+  const log: string[] = [];
+  for (let step = 0; step < STEPS; step += 1) {
+    const day = 1 + random(4);
+    const hour = 13 + random(4);
+    const field = mode === 'range' && random(2) === 0 ? 'end' : 'start';
+    const id = random(2) === 0 ? 'plain' : 'timed';
+    const calls: [string, (picker: DatePickerEngineApi) => void][] = [
+      [`applyPreset(${id})`, (picker) => picker.applyPreset(id)],
+      [`setTime(${field}, ${String(hour)})`, (picker) => picker.setTime(field, plainTime(hour, 0))],
+      [
+        `setValue(${String(day)} at ${String(hour)})`,
+        (picker) => picker.setValue(valueOf(mode, day, hour)),
+      ],
+      // A refused click still moves the pending start of a range, so ranges get none.
+      [`select(${String(day)})`, (picker) => void (mode === 'single' && picker.select(sep(day)))],
+    ];
+    const [name, call] = calls[random(calls.length)]!;
+
+    // A host that stores only the dates is not asked about a change of the time alone.
+    const before = read(controlled).split(' at ')[0];
+    const probe = createDatePicker({ ...options, defaultValue: controlled.getSnapshot().value });
+    call(probe);
+    const changesDates = read(probe).split(' at ')[0] !== before;
+    refuses = random(3) === 0 && (stores === 'the times too' || changesDates);
+
+    log.push(refuses ? `${name} refused` : name);
+    call(controlled);
+    if (!refuses) call(free);
+    expect(read(controlled), `seed ${String(seed)}: ${log.join(', ')}`).toBe(read(free));
+  }
+}
+
+describe.each(STORES)('a host that refuses some changes and stores %s', (stores) => {
+  describe.each<Mode>(['single', 'range'])('in %s mode', (mode) => {
+    it.each([false, true])('sees no trace of a refused change (defaults: %s)', (defaults) => {
+      for (let seed = 1; seed <= SEEDS; seed += 1) runRefusing(seed, { stores, mode, defaults });
     });
   });
 });

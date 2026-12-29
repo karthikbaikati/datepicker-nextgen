@@ -1,9 +1,11 @@
 /**
  * The `time` option and the times a selection carries.
  *
- * The engine, both time rows and Cancel read them here, so they agree. Every field
- * is read from the object the host passed. A field the host left out reads as unset,
- * also on a page where another script has polluted `Object.prototype`.
+ * The engine, both time rows and Cancel use these functions, so they agree. The React
+ * components read single fields of the option with `ownField`, which follows the same rule
+ * as `timeOption`: every field is read from the object the host passed. A field the host
+ * left out reads as unset, also on a page where another script has polluted
+ * `Object.prototype`.
  */
 
 import { clampTime, fromObjectPrototype } from './plain-date';

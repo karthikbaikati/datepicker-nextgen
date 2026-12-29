@@ -575,6 +575,46 @@ describe('times: a host that stores the times', () => {
     expect(timesOf(picker)).toBeUndefined();
   });
 
+  // The first value has no time, so the picker stores the chosen time before it is answered.
+  it.each([1, 2])('takes a time away again after %i accepted changes', (changes) => {
+    const day = { dates: [sep(5)], range: { start: null, end: null } };
+    const picker = engine({ mode: 'single', value: day });
+    picker.setOptions({
+      onChange: (value) => {
+        picker.setOptions({ value });
+      },
+    });
+    for (let hour = 14; hour < 14 + changes; hour += 1) picker.setTime('start', plainTime(hour, 0));
+    expect(timesOf(picker)?.start).toEqual(plainTime(13 + changes, 0));
+    picker.setOptions({ value: { ...day } });
+    expect(timesOf(picker)).toBeUndefined();
+  });
+
+  it('gives a preset the time on screen after a preset with a time was refused', () => {
+    const evening = { id: 'evening', label: 'Evening', getValue: () => booking(6, 20) };
+    const next = { id: 'next', label: 'Next', getValue: () => ({ start: sep(8), end: sep(9) }) };
+    const onChange = vi.fn<OnChange>();
+    const presets = [evening, next];
+    const picker = engine({ mode: 'range', value: booking(1, 14), presets, onChange });
+    picker.applyPreset('evening');
+    picker.applyPreset('next');
+    expect(onChange.mock.lastCall?.[0].times?.start).toEqual(TWO);
+  });
+
+  it('keeps the last time while it answers earlier changes one by one', () => {
+    const day = { dates: [sep(5)], range: { start: null, end: null } };
+    const told: SelectionValue[] = [];
+    const onChange: OnChange = (value) => told.push(value);
+    const picker = engine({ mode: 'single', value: day, onChange });
+    picker.setTime('start', TWO);
+    picker.setValue({ ...day, dates: [sep(6)], times: { start: NOON, end: null } });
+    picker.setValue({ ...day, dates: [sep(7)], times: { start: TEN, end: null } });
+    picker.setOptions({ value: told[0]! });
+    picker.setOptions({ value: told[1]! });
+    picker.setValue(sep(8));
+    expect(told.at(-1)?.times?.start).toEqual(TEN);
+  });
+
   it('forgets a report once it was answered', () => {
     const picker = engine({ mode: 'range', value: booking(1, 14) });
     const picked = { start: sep(20), end: null };
